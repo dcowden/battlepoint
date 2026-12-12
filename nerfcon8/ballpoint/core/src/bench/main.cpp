@@ -1,7 +1,10 @@
 #include <Arduino.h>
 #include <ArduinoLog.h>
 #include <FastLED.h>
+#include <PID_v1.h>
 #include <Wire.h>
+#include <esp_timer.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -9,6 +12,7 @@
 #include "../ball_sensor.h"
 #include "../conveyor_motor.h"
 #include "../conveyor_speed.h"
+#include "conveyor_step.h"
 #include "switch_proximity.h"
 
 namespace {
@@ -17,6 +21,7 @@ using namespace ballpoint;
 
 constexpr uint8_t kMotorPwmPin = 25;
 constexpr uint8_t kPotPin = 34;
+constexpr uint8_t kEncoderPin = 35;
 constexpr uint8_t kRedSwitchPin = 27;
 constexpr uint8_t kSdaPin = 21;
 constexpr uint8_t kSclPin = 22;
@@ -25,7 +30,11 @@ constexpr uint8_t kBallIndicatorPin = 23;
 constexpr uint8_t kBallIndicatorBrightness = 64;
 constexpr uint16_t kBallClearEnter = 50;
 constexpr uint16_t kBallClearExit = 48;
-constexpr float kMinimumConveyorDuty = 0.25f;  // 25% at the low end of the pot while running.
+constexpr double kSpeedKp = 0.0015;
+constexpr double kSpeedKi = 0.0;
+constexpr double kSpeedKd = 0.0;
+constexpr uint32_t kSpeedPidIntervalMs = 20;
+constexpr uint32_t kMinEncoderIntervalUs = 2000;  // Reject edges much faster than the 175 RPM motor.
 constexpr uint16_t kPotRawMin = 0;
 constexpr uint16_t kPotRawMax = 4095;
 constexpr uint32_t kPotIntervalMs = 20;
@@ -33,7 +42,6 @@ constexpr uint32_t kSensorRetryMs = 1000;
 constexpr uint32_t kBallIndicatorMs = 150;
 constexpr uint8_t kLightSettlingSamples = 2;
 
-static_assert(kMinimumConveyorDuty >= 0.0f && kMinimumConveyorDuty <= 1.0f, "Duty must be in [0, 1]");
 static_assert(kPotRawMin < kPotRawMax && kPotRawMax <= 4095, "Invalid ADC endpoints");
 
 bool switchPressed(uint8_t pin) { return digitalRead(pin) == LOW; }
@@ -42,11 +50,23 @@ SwitchProximity redSwitch(kRedSwitchPin, Team::Red, switchPressed);
 Proximity* const proximitySources[]{&redSwitch};
 CombinedProximity proximity(proximitySources);
 ConveyorMotor motor(kMotorPwmPin);
+ConveyorRun conveyorRun;
+ConveyorStep conveyorStep;
+ConveyorState conveyorState = ConveyorState::Stopped;
+portMUX_TYPE encoderMux = portMUX_INITIALIZER_UNLOCKED;
+ConveyorPulseFilter encoderPulseFilter;
+volatile ConveyorEncoderReading encoderFeedback{};
+ConveyorEncoderReading lastEncoderReading{};
+double targetRpm = 0.0;
+double measuredRpm = 0.0;
+double dutyCorrection = 0.0;
+PID speedPid(&measuredRpm, &dutyCorrection, &targetRpm, kSpeedKp, kSpeedKi, kSpeedKd, DIRECT);
 BallSensor sensor(Wire);
 BallPassageDetector detector;
 CRGB ballIndicator[1];
 bool motorReady = false;
 bool conveyorEnabled = true;
+bool waitForSwitchRelease = false;
 bool busReady = false;
 bool sensorReady = false;
 bool haveSample = false;
@@ -96,11 +116,109 @@ void readPot() {
   potRaw = uint16_t((sum + 4) / 8);
 }
 
+void IRAM_ATTR onEncoderTransition() {
+  const uint64_t nowUs = esp_timer_get_time();
+  const bool high = digitalRead(kEncoderPin) == HIGH;
+  uint64_t risingUs;
+  if (!encoderPulseFilter.update(high, nowUs, risingUs)) return;
+
+  portENTER_CRITICAL_ISR(&encoderMux);
+  const uint64_t previousEdgeUs = encoderFeedback.lastEdgeUs;
+  const uint64_t intervalUs = risingUs - previousEdgeUs;
+  if (previousEdgeUs == 0 || intervalUs >= kMinEncoderIntervalUs) {
+    encoderFeedback.periodUs = previousEdgeUs != 0 && intervalUs < kConveyorFeedbackTimeoutUs
+        ? uint32_t(intervalUs) : 0;
+    encoderFeedback.lastEdgeUs = risingUs;
+    ++encoderFeedback.count;
+  }
+  portEXIT_CRITICAL_ISR(&encoderMux);
+}
+
+const char* conveyorStateName(ConveyorState state) {
+  switch (state) {
+    case ConveyorState::Stopped: return "STOPPED";
+    case ConveyorState::Starting: return "STARTING";
+    case ConveyorState::Tracking: return "TRACKING";
+    case ConveyorState::EncoderFault: return "ENCODER FAULT";
+  }
+  return "UNKNOWN";
+}
+
+void printStepResult(ConveyorStepEnd end, const ConveyorStepResult& result) {
+  const char* reason = end == ConveyorStepEnd::Complete ? "COMPLETE" :
+      end == ConveyorStepEnd::EncoderFault ? "ENCODER_FAULT" : "STOPPED";
+  Serial.printf("STEP RESULT %s target=%.2f initial=%.2f min=%.2f peak=%.2f overshoot=%.2f samples=%u",
+                reason, result.targetRpm, result.initialRpm, result.lowRpm, result.peakRpm,
+                result.overshootRpm(), result.samples);
+  if (end == ConveyorStepEnd::Complete && result.tailSamples != 0) {
+    Serial.printf(" tail_mean=%.2f tail_error=%.2f tail_min=%.2f tail_max=%.2f",
+                  result.tailMeanRpm(), result.tailMeanRpm() - result.targetRpm,
+                  result.tailLowRpm, result.tailHighRpm);
+  }
+  Serial.println();
+}
+
 void updateMotor(Proximity& input, uint32_t now) {
   occupancy = input.poll(now);
-  const bool shouldRun = motorReady && conveyorEnabled && occupancy.occupied();
-  duty = shouldRun ? conveyorDutyForPot(potRaw, kPotRawMin, kPotRawMax, kMinimumConveyorDuty) : 0.0f;
+  portENTER_CRITICAL(&encoderMux);
+  lastEncoderReading = {encoderFeedback.count, encoderFeedback.lastEdgeUs, encoderFeedback.periodUs};
+  portEXIT_CRITICAL(&encoderMux);
+  const uint64_t nowUs = esp_timer_get_time();
+  measuredRpm = conveyorMeasuredRpm(lastEncoderReading, nowUs);
+  const bool held = occupancy.occupied();
+  if (!held) waitForSwitchRelease = false;
+  const bool wasTesting = conveyorStep.running();
+  const bool wasDrivingStep = conveyorStep.driving();
+  const bool enabled = motorReady && conveyorEnabled;
+  ConveyorStepResult finished{};
+  ConveyorStepEnd stepEnd = enabled ? conveyorStep.update(now, finished) :
+      conveyorStep.abort(ConveyorStepEnd::Stopped, finished);
+  if (wasTesting && !conveyorStep.running()) waitForSwitchRelease = held;
+
+  const bool requested = enabled && (conveyorStep.running() ? conveyorStep.driving() :
+                                      held && !waitForSwitchRelease);
+  targetRpm = conveyorStep.running() ? (conveyorStep.driving() ? conveyorStep.targetRpm() : 0.0) :
+      conveyorTargetRpm(potRaw, kPotRawMin, kPotRawMax);
+  const ConveyorState next = conveyorRun.update(requested, nowUs, lastEncoderReading.count, measuredRpm > 0.0);
+  const double nominalDuty = conveyorDriveDutyEstimate(targetRpm);
+  duty = 0.0f;
+  if (next == ConveyorState::Starting) {
+    duty = float(conveyorStartupDuty(nominalDuty));
+  } else if (next == ConveyorState::Tracking) {
+    speedPid.SetOutputLimits(-nominalDuty, 1.0 - nominalDuty);
+    if (conveyorState != ConveyorState::Tracking) {
+      dutyCorrection = 0.0;
+      speedPid.SetMode(AUTOMATIC);
+    }
+    speedPid.Compute();
+    duty = float(constrain(nominalDuty + dutyCorrection, 0.0, 1.0));
+  }
   motor.setDuty(duty);
+
+  if (next != ConveyorState::Tracking && conveyorState == ConveyorState::Tracking) {
+    speedPid.SetMode(MANUAL);
+  }
+  if (next == ConveyorState::EncoderFault && conveyorState != ConveyorState::EncoderFault) {
+    Log.warningln(conveyorState == ConveyorState::Starting ?
+        "Conveyor stopped: fewer than two usable encoder pulses at startup. Release the switch before retrying." :
+        "Conveyor stopped: encoder feedback lost while running. Release the switch before retrying.");
+    if (conveyorStep.driving()) {
+      stepEnd = conveyorStep.abort(ConveyorStepEnd::EncoderFault, finished);
+      waitForSwitchRelease = held;
+    }
+  }
+  conveyorState = next;
+  if (stepEnd != ConveyorStepEnd::None) printStepResult(stepEnd, finished);
+  if (conveyorStep.driving() && (!wasDrivingStep || stepEnd == ConveyorStepEnd::Complete)) {
+    Serial.printf("STEP INPUT %.2f RPM for %lu ms\n", conveyorStep.targetRpm(),
+                  static_cast<unsigned long>(conveyorStep.durationMs()));
+  }
+  if (conveyorStep.sample(now, measuredRpm)) {
+    Serial.printf("STEP DATA,%lu,%.2f,%.2f,%u,%s\n",
+                  static_cast<unsigned long>(conveyorStep.traceMs(now)), targetRpm, measuredRpm,
+                  unsigned(dutyPermille()), conveyorStateName(conveyorState));
+  }
+  if (wasTesting && !conveyorStep.running()) Serial.println("STEP DONE");
 }
 
 void setSensorLight(bool on) {
@@ -157,6 +275,10 @@ void updateSensor(uint32_t now) {
 
 void printStatus() {
   Log.infoln("Motor %s, pot ADC %d, PWM %d/1000", duty > 0.0f ? "RUNNING" : "OFF", int(potRaw), int(dutyPermille()));
+  Serial.printf("Speed %s, target %.1f RPM, measured %.1f RPM, encoder edges %lu\n",
+                conveyorStateName(conveyorState), targetRpm, measuredRpm,
+                static_cast<unsigned long>(lastEncoderReading.count));
+  Serial.printf("PID Kp=%.5g Ki=%.5g Kd=%.5g\n", speedPid.GetKp(), speedPid.GetKi(), speedPid.GetKd());
   Log.infoln("Proximity red=%u blue=%u, conveyor control %s", static_cast<unsigned long>(occupancy.red),
              static_cast<unsigned long>(occupancy.blue), conveyorEnabled ? "ENABLED" : "DISABLED");
   Log.infoln("Sensor light %s", sensorLightOn ? "ON" : "OFF");
@@ -204,6 +326,36 @@ void diagnoseI2c() {
   }
 }
 
+void startSpeedTest(const char* args) {
+  if (!motorReady || !conveyorEnabled) {
+    Log.warningln("Conveyor drive disabled. Use RUN before a speed test.");
+    return;
+  }
+  if (conveyorStep.running()) {
+    Log.warningln("Speed test already running. Send STOP to cancel it.");
+    return;
+  }
+
+  const uint32_t now = millis();
+  bool started;
+  if (args == nullptr) {
+    started = conveyorStep.startTune(now);
+  } else {
+    double rpm;
+    long durationMs;
+    char extra;
+    started = sscanf(args, "%lf %ld %c", &rpm, &durationMs, &extra) == 2 &&
+        durationMs >= 0 && conveyorStep.start(rpm, uint32_t(durationMs), now);
+  }
+  if (!started) {
+    Log.warningln("Use STEP <rpm> <ms> with 6.7 to 175 RPM and 1000 to 20000 ms");
+    return;
+  }
+  Serial.printf("STEP TRACE %s Kp=%.5g Ki=%.5g Kd=%.5g\n", args ? "SINGLE" : "AUTOTUNE",
+                speedPid.GetKp(), speedPid.GetKi(), speedPid.GetKd());
+  Serial.println("STEP COLUMNS,ms,target_rpm,measured_rpm,pwm_permille,state");
+}
+
 void handleCommand(const char* line) {
   if (strcmp(line, "RUN") == 0) {
     if (!motorReady) {
@@ -219,6 +371,10 @@ void handleCommand(const char* line) {
     Log.infoln("Motor OFF. Type RUN to re-enable proximity control.");
   } else if (strcmp(line, "STATUS") == 0) {
     printStatus();
+  } else if (strcmp(line, "AUTOTUNE") == 0) {
+    startSpeedTest(nullptr);
+  } else if (strncmp(line, "STEP ", 5) == 0) {
+    startSpeedTest(line + 5);
   } else if (strcmp(line, "I2C") == 0) {
     diagnoseI2c();
   } else if (strcmp(line, "RAW ON") == 0) {
@@ -232,8 +388,23 @@ void handleCommand(const char* line) {
     Log.infoln("Sensor light %s", sensorLightOn ? "ON" : "OFF");
   } else if (strncmp(line, "THRESHOLDS ", 11) == 0) {
     setThresholds(line + 11);
+  } else if (strncmp(line, "PID ", 4) == 0) {
+    if (conveyorStep.running()) {
+      Log.warningln("Wait for STEP DONE before changing PID gains");
+      return;
+    }
+    double kp, ki, kd;
+    char extra;
+    if (sscanf(line + 4, "%lf %lf %lf %c", &kp, &ki, &kd, &extra) == 3 &&
+        isfinite(kp) && isfinite(ki) && isfinite(kd) &&
+        kp >= 0.0 && ki >= 0.0 && kd >= 0.0 && kp <= 10.0 && ki <= 10.0 && kd <= 10.0) {
+      speedPid.SetTunings(kp, ki, kd);
+      printStatus();
+    } else {
+      Log.warningln("Use PID <kp> <ki> <kd> with gains between 0 and 10");
+    }
   } else {
-    Log.infoln("Commands: RUN, STOP, STATUS, I2C, RAW ON, RAW OFF, LIGHT ON, LIGHT OFF, THRESHOLDS <enter> <exit>");
+    Log.infoln("Commands: Q (no Enter), RUN, STOP, STATUS, STEP <rpm> <ms>, AUTOTUNE, PID <kp> <ki> <kd>, I2C, RAW ON, RAW OFF, LIGHT ON, LIGHT OFF, THRESHOLDS <enter> <exit>");
   }
 }
 
@@ -241,9 +412,12 @@ void pollTerminal() {
   static char line[32];
   static size_t size = 0;
   static bool discard = false;
+  bool quickStatusRequested = false;
   for (unsigned i = 0; i < 32 && Serial.available(); ++i) {
     const int next = Serial.read();
-    if (next == '\r' || next == '\n') {
+    if (!discard && size == 0 && (next == 'q' || next == 'Q')) {
+      quickStatusRequested = true;
+    } else if (next == '\r' || next == '\n') {
       if (discard) {
         Log.warningln("Invalid command line");
       } else if (size) {
@@ -258,6 +432,7 @@ void pollTerminal() {
       line[size++] = char(next);
     }
   }
+  if (quickStatusRequested) printStatus();
 }
 
 }  // namespace
@@ -265,6 +440,10 @@ void pollTerminal() {
 void setup() {
   detector.setThresholds(kBallClearEnter, kBallClearExit);
   motorReady = motor.begin();
+  speedPid.SetSampleTime(kSpeedPidIntervalMs);
+  pinMode(kEncoderPin, INPUT);
+  encoderPulseFilter.begin(digitalRead(kEncoderPin) == HIGH, esp_timer_get_time());
+  attachInterrupt(digitalPinToInterrupt(kEncoderPin), onEncoderTransition, CHANGE);
   pinMode(kRedSwitchPin, INPUT_PULLUP);
   pinMode(kSensorLedPin, OUTPUT_OPEN_DRAIN | PULLUP);
   setSensorLight(true);
@@ -273,7 +452,7 @@ void setup() {
   showBallIndicator(CRGB::Black);
   Serial.begin(115200);
   Log.begin(LOG_LEVEL_INFO, &Serial, true);
-  Log.infoln("Ballpoint conveyor bench. Hold the switch to run. Type STATUS for occupancy.");
+  Log.infoln("Ballpoint conveyor bench. Hold the switch to run. Press Q for status.");
   if (!motorReady) Log.errorln("PWM initialization failed");
 
   pinMode(kPotPin, INPUT);

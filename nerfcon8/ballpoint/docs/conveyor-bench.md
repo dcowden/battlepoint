@@ -1,6 +1,6 @@
 # Ballpoint conveyor bench
 
-The `conveyor_bench` environment in [`core/platformio.ini`](../core/platformio.ini) runs the DRV8833 conveyor, a speed pot, a hold-to-run switch and the TCS34725. It uses the same classic ESP32 target as Ballpoint and starts without the DFPlayer, tile reader, panel modules or rollsign attached.
+The `conveyor_bench` environment in [`core/platformio.ini`](../core/platformio.ini) runs the DRV8833 conveyor with optical speed feedback, a speed pot, a hold-to-run switch and the TCS34725. It uses the same classic ESP32 target as Ballpoint and starts without the DFPlayer, tile reader, panel modules or rollsign attached.
 
 ## Wiring
 
@@ -15,9 +15,15 @@ Use the numbers printed next to the pins on the 38-pin ESP32 development board. 
 | DRV8833 `nSLEEP`, `SLP` or `EEP` | Leave open if the breakout already pulls it high. If it stays low with the driver powered, add a 47 kΩ pull-up to the motor +5 V rail. |
 | DRV8833 `nFAULT`, `FLT` or `ULT` | Leave open for this bench build. |
 | ESP32 GPIO34 | Speed pot wiper, usually the center lug |
-| Speed pot outer lugs | ESP32 3.3 V and GND. Swap these two wires if the knob increases duty in the wrong direction. |
+| Speed pot outer lugs | ESP32 3.3 V and GND. Swap these two wires if the knob increases the speed setting in the wrong direction. |
 | ESP32 GPIO27 | Normally open switch to GND. Firmware enables the internal pull-up and assigns this pin to red. |
-| Grounds | Join ESP32 GND, DRV8833 GND, motor supply negative, TCS34725 GND, pot ground and NeoPixel GND. |
+| Optical interrupter TX | ESP32 3.3 V through a 470 Ω series resistor. This is the bare IR LED anode. |
+| Optical interrupter RX | ESP32 GPIO35, with a 10 kΩ pull-up from GPIO35 to 3.3 V. |
+| Grounds | Join ESP32 GND, DRV8833 GND, motor supply negative, TCS34725 GND, pot ground, NeoPixel GND and the optical interrupter's common pin. |
+
+With the 36-window wheel on the gearbox output, a clear window should pull RX near 0 V. A solid tooth should let RX rise near 3.3 V. GPIO35 is an input-only pin and uses the external pull-up in the table. Verify the voltages and common-ground pinout with a meter before connecting RX. With motor power off, turn the wheel one revolution and check that the edge count in `STATUS` increases by 36.
+
+The bench counts a blocked interval when the beam clears, provided both the preceding clear interval and the blocked interval lasted at least 0.5 ms. Speed uses the time between the starts of accepted blocked intervals. To test by hand, start with the beam clear, then insert and remove an opaque card. The count should advance once, on removal.
 
 Wire the seven-pin TCS34725 breakout in the following order, viewed as labeled on the board.
 
@@ -53,15 +59,19 @@ pio run -e conveyor_bench -t upload
 pio device monitor -e conveyor_bench
 ```
 
-The bench uploader uses 115200 baud. If `esptool` identifies the ESP32 but reports that it cannot communicate with the flash chip, power down the assembly, remove the ESP32 from the breadboard, and try again with just USB connected. Leave the development board's `CLK`, `CMD`, `D0`–`D3`, and `GPIO12` pins free for this test. A flash ID of `ff:ffff` means the flash chip did not answer the ID request. If that persists on the bare board, try a known-good data cable and direct USB port, then compare with another ESP32. [Espressif upload troubleshooting](https://docs.espressif.com/projects/esptool/en/latest/esp32/troubleshooting.html) · [ESP32 boot strapping pins](https://docs.espressif.com/projects/esptool/en/latest/esp32/advanced-topics/boot-mode-selection.html)
+The bench uploader uses 230400 baud. If `esptool` identifies the ESP32 but reports that it cannot communicate with the flash chip, power down the assembly, remove the ESP32 from the breadboard, and try again with just USB connected. Leave the development board's `CLK`, `CMD`, `D0`–`D3`, and `GPIO12` pins free for this test. A flash ID of `ff:ffff` means the flash chip did not answer the ID request. If that persists on the bare board, try a known-good data cable and direct USB port, then compare with another ESP32. [Espressif upload troubleshooting](https://docs.espressif.com/projects/esptool/en/latest/esp32/troubleshooting.html) · [ESP32 boot strapping pins](https://docs.espressif.com/projects/esptool/en/latest/esp32/advanced-topics/boot-mode-selection.html)
 
-Hold the switch to run the belt at the pot setting. The input needs a stable 20 ms press, including when held at boot. Releasing it sets PWM to zero as soon as the input is read. The motor then coasts.
+Hold the switch to run the belt at the pot's RPM setting. The input needs a stable 20 ms press, including when held at boot. The motor starts at the greater of 75% duty and the duty estimated for the target speed. Two usable encoder pulses hand control to the speed loop. If startup fails to get usable feedback within 750 ms, or feedback is lost for 750 ms while running, the drive stops. Release the switch before retrying. Releasing it sets PWM to zero as soon as the input is read and lets the motor coast.
 
 | Command | Behavior |
 | --- | --- |
 | `RUN` | Re-enable switch control after a serial `STOP`. The motor runs only while a source reports occupancy. |
 | `STOP` | Set duty to zero and disable conveyor control until `RUN` or a reboot. |
-| `STATUS` | Show motor state, pot value, duty in thousandths, red and blue counts, sensor light state, Clear thresholds, passage count and latest color sample. |
+| `STATUS` | Show target and measured RPM, encoder edge count, PID gains, pot ADC, PWM, occupancy and the latest color reading. |
+| `q` / `Q` | Show the same status immediately. Use a serial terminal that sends each keystroke. |
+| `PID <kp> <ki> <kd>` | Set the speed-loop gains for this session. The unloaded bench defaults are `0.0015 0.004 0`. PWM is expressed as a fraction from 0 to 1. |
+| `STEP <rpm> <ms>` | Record 500 ms at zero, apply the chosen speed for 1–20 s, then cut drive and record the coast for 1.5 s. |
+| `AUTOTUNE` | Record a 0 → 100 → 0 RPM pulse with one second of drive. Then hold 175 RPM for five seconds and step directly down to 7 RPM for eight seconds. |
 | `I2C` | Report the idle SDA and SCL levels, probe address `0x29` and read the sensor ID. The bench accepts TCS3472-family IDs `0x44` and `0x4D`. |
 | `RAW ON` | Stream `ms,pot_adc,pwm_permille,red,green,blue,clear` CSV rows. |
 | `RAW OFF` | Stop CSV streaming. Ball detection and `STATUS` continue. |
@@ -70,14 +80,16 @@ Hold the switch to run the belt at the pot setting. The input needs a stable 20 
 
 ### Example console session
 
-Send uppercase commands followed by Enter. Lines beginning with `>` below are the commands you type, with `>` shown as notation. Sensor values, timestamps and the pot reading are examples.
+Press `q` or `Q` for status without Enter. Send the other commands in uppercase followed by Enter. Lines beginning with `>` below are the commands you type, with `>` shown as notation. Sensor values, timestamps and the pot reading are examples.
 
 ```text
-I: Ballpoint conveyor bench. Hold the switch to run. Type STATUS for occupancy.
+I: Ballpoint conveyor bench. Hold the switch to run. Press Q for status.
 I: TCS34725 ready at I2C address 0x29
 
 > STATUS
 I: Motor OFF, pot ADC 2048, PWM 0/1000
+Speed STOPPED, target 102.5 RPM, measured 0.0 RPM, encoder edges 0
+PID Kp=0.0015 Ki=0.004 Kd=0
 I: Proximity red=0 blue=0, conveyor control ENABLED
 I: Sensor light ON
 I: Clear enter=50 exit=48, passages=0
@@ -96,7 +108,15 @@ I: Raw sample streaming OFF
 
 In this example, a red ball passes the sensor by hand with the motor off. The indicator flashes when the `BALL` line appears. If the sensor is unplugged at boot, the console reports `W: TCS34725 unavailable, retrying`. If you miss the startup lines, `STATUS` works at any time.
 
-`kMinimumConveyorDuty = 0.25f` in the [bench entry point](../core/src/bench/main.cpp) sets the floor while running. `kPotRawMin` and `kPotRawMax` default to 0 and 4095. Use the ADC values from `STATUS` at the two physical ends of the pot if those limits need calibration. The floor describes PWM duty. Actual belt speed depends on motor load.
+The pot requests **30–175 RPM** at the gearbox output, with a linear mapping across the configured ADC range. Actual speed depends on belt load, friction and tuning. Serial `STEP` tests can request speeds down to about 6.7 RPM, the speed that produces one rising edge every 250 ms with 36 windows. `kPotRawMin` and `kPotRawMax` default to 0 and 4095. Use the ADC values from `STATUS` at the two physical ends of the pot if those limits need calibration.
+
+The speed loop runs every 20 ms using `PID_v1`, as in the [payload motor controller](../../../payload/motor_controller/motor_controller/MotorWithFeedback.cpp). The duty estimate adds a friction offset of `0.6385` to the velocity feedforward, `0.00234 × target RPM`, and caps the result at full duty. These values come from unloaded bench measurements at four fixed PWM settings. The default gains are `Kp=0.0015`, `Ki=0`, and `Kd=0`. If you enable integral with `PID`, the correction and integrator are clamped to the PWM range available after subtracting the estimate, and the integrator starts at zero each time. Repeat the step-response tests with balls before choosing gains for normal operation.
+
+### Speed response tests
+
+`STEP` and `AUTOTUNE` command the motor over serial. Leave the run switch released and keep the conveyor clear when starting a test. Send `STOP` if you need to interrupt it. An encoder fault also ends the test. The tests release control back to the pot after the coast. A switch held when a test finishes has to be released before manual drive resumes.
+
+Each `STEP DATA` row includes elapsed milliseconds, target RPM, measured RPM, PWM duty in thousandths and drive state. `STEP RESULT` reports the extrema and overshoot in the direction of the step. For a completed drive phase it also reports the mean, signed error compared with target, and speed range over the final 20% of the phase. `STEP DONE` marks the end of the trace. Use the trace to choose gains, then set them with `PID` and repeat under the same load.
 
 The [proximity interface](../core/src/proximity.h) reports current red and blue occupancy. A held switch contributes one person to its configured team. `CombinedProximity` sums counts from distinct sources by team. A future tile source can report through the same interface. The current tile protocol reports an occupancy state per tile. Explicit headcounts would require a packet update.
 
@@ -106,7 +126,7 @@ The TCS34725 handles both passage and color sensing. Start with its white LED an
 
 The bench tracks the empty-chute RGB levels between balls. For each passage it subtracts those levels from the sample with the highest unclipped Clear reading before classifying it. The log shows the original raw values for that sample and reports `RED`, `BLUE`, `GREEN` for the yellow-green reference ball, or `UNKNOWN` when the color signal is too weak or ambiguous. The passage count includes unknown colors.
 
-1. Verify that holding and releasing the switch starts and stops drive, then check direction and the loaded conveyor's minimum reliable starting duty. Use `STATUS` to confirm the red count changes between 0 and 1. You can leave the motor off to test the sensor by hand.
+1. Verify that holding and releasing the switch starts and stops drive, then check direction and the loaded conveyor's minimum steady speed. Use `STATUS` to confirm that the encoder counts and the red occupancy count behave as expected. You can leave the motor off to test the color sensor by hand.
 2. Use `RAW ON` to capture the empty chute and several passes of each ball color in the intended mount. The TCS34725 starts with 9.6 ms integration and 4× gain. If channels flatten near 4096 counts, review the gain, integration time or lighting. [TCS34725 datasheet](https://look.ams-osram.com/asset/c445632e-47db-4586-8b15-6b637d2dc915/TCS3472-DS000390.pdf)
 3. Pick an `exit` above the highest empty-chute reading, then an `enter` above `exit` and at or below the weakest ball peak. The bench boots with `THRESHOLDS 50 48`, measured with an empty-path Clear reading of 45. Any overrides last until reboot. The [color classifier](../core/src/ball_passage.cpp) has the starting hue bands.
 4. Check for one `BALL` line per ball, including a pair of same-color balls at the closest spacing and fastest speed. The detector needs at least one sample in the empty range between passages. `BALL` lines are interleaved with the raw rows. The raw CSV columns stay the same.
