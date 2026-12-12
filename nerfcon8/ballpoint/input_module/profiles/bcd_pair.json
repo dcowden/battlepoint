@@ -1,0 +1,5 @@
+{
+  "controls": [
+    {"id": 1, "type": "bcd_pair", "pins": ["PB0", "PB1", "PB2", "PB3", "PA4", "PA5", "PA6", "PA7"]}
+  ]
+}

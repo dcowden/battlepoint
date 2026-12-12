@@ -1,0 +1,5 @@
+{
+  "controls": [
+    {"id": 1, "type": "pot", "pins": ["PA4"]}
+  ]
+}
