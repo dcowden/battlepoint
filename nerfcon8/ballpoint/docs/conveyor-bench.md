@@ -2,6 +2,20 @@
 
 The `conveyor_bench` environment in [`core/platformio.ini`](../core/platformio.ini) runs the DRV8833 conveyor with optical speed feedback, a speed pot, a hold-to-run switch and the TCS34725. It uses the same classic ESP32 target as Ballpoint and starts without the DFPlayer, tile reader, panel modules or rollsign attached.
 
+Select [`conveyor_espnow`](espnow-tiles.md) to test this same setup with ESP32-C3 wireless tiles.
+
+## Game profile
+
+Select `ballpoint_game` in `core/` for multiplayer speed and scoring using the same conveyor wiring. It receives ESP-NOW directly, and an optional nRF52 tile reader connects to GPIO16 as described in the [tile link guide](tile-link.md). Set the [hard-coded game defaults](../core/src/bench/main.cpp) before uploading. The starting settings are neutral, local switch enabled, and 10 balls to win. The pot updates the maximum speed immediately, from 30 to 175 RPM.
+
+From `nerfcon8/ballpoint`, upload with `pio run -d core -e ballpoint_game -t upload`. The game starts with a zero score on every boot. On the 115200-baud monitor, `STOP` pauses play and `RUN` resumes it. Press `Q` for one status row showing the team, score, tile counts, and conveyor readings. Press `QQ` quickly to toggle that row once per second. `STATUS` shows the detailed view.
+
+For a radio check with the conveyor off, enter `STOP` first. Watch for `RX ESP-NOW CS-01,N,PT-UNK,0` on the tile's idle heartbeat, then press and release each pad and look for `R`, `B`, `T` or `N` in the state field. The quick row includes `tiles=1 red=0 blue=0` when one tile is heard and both pads are released. The tile counts exclude the local switch. `PACKETS OFF` silences repeat packets while keeping state-change and timeout logs. `PACKETS ON` restores the full trace.
+
+Three online tiles plus the enabled local switch give four available inputs. With the pot set to 100 RPM, 0 through 4 active inputs request 0, 30, 53.3, 76.7, or 100 RPM. One active input requests the 30 RPM operating minimum, including when the local switch is the only available input. A `T` report (both pads pressed) contributes one active input on a neutral station and zero on a red or blue station. The console still shows both pad counts. If a tile disappears, its slot drops out after the radio timeout.
+
+The monitor prints `BALL` for every detected passage and `SCORE` for each ball the station accepts. Red and blue stations accept their own color plus green. Neutral accepts red and blue. Reaching the target prints `VICTORY` once, stops the motor, and sets the game status to `GAMEOVER`. Reboot to start the next round.
+
 ## Wiring
 
 Use the numbers printed next to the pins on the 38-pin ESP32 development board. These are GPIO numbers.
@@ -68,7 +82,8 @@ Hold the switch to run the belt at the pot's RPM setting. The input needs a stab
 | `RUN` | Re-enable switch control after a serial `STOP`. The motor runs only while a source reports occupancy. |
 | `STOP` | Set duty to zero and disable conveyor control until `RUN` or a reboot. |
 | `STATUS` | Show target and measured RPM, encoder edge count, PID gains, pot ADC, PWM, occupancy and the latest color reading. |
-| `q` / `Q` | Show the same status immediately. Use a serial terminal that sends each keystroke. |
+| `Q` | Show a single status row after a short pause to allow a second keypress. |
+| `QQ` | Toggle one status row per second. Send both keys within 400 ms. |
 | `PID <kp> <ki> <kd>` | Set the speed-loop gains for this session. The unloaded bench defaults are `0.0015 0.004 0`. PWM is expressed as a fraction from 0 to 1. |
 | `STEP <rpm> <ms>` | Record 500 ms at zero, apply the chosen speed for 1–20 s, then cut drive and record the coast for 1.5 s. |
 | `AUTOTUNE` | Record a 0 → 100 → 0 RPM pulse with one second of drive. Then hold 175 RPM for five seconds and step directly down to 7 RPM for eight seconds. |
@@ -80,7 +95,7 @@ Hold the switch to run the belt at the pot's RPM setting. The input needs a stab
 
 ### Example console session
 
-Press `q` or `Q` for status without Enter. Send the other commands in uppercase followed by Enter. Lines beginning with `>` below are the commands you type, with `>` shown as notation. Sensor values, timestamps and the pot reading are examples.
+Press `Q` or `QQ` without Enter in a terminal that sends each keystroke. Both also work in lowercase. Send the other commands in uppercase followed by Enter. Lines beginning with `>` below are the commands you type, with `>` shown as notation. Sensor values, timestamps and the pot reading are examples.
 
 ```text
 I: Ballpoint conveyor bench. Hold the switch to run. Press Q for status.

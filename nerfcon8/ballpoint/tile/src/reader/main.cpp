@@ -1,14 +1,11 @@
 #include <Adafruit_TinyUSB.h>
 
 #include "tile_radio.h"
-#include "tile_reader_config.h"
+#include "tile_reader_reports.h"
 
 namespace {
 
 using namespace ballpoint;
-
-constexpr size_t kTileCount = sizeof(kWatchedTiles) / sizeof(kWatchedTiles[0]);
-static_assert(kTileCount > 0 && kTileCount <= kMaxTileNumber, "Set a nonempty station allowlist");
 
 struct RadioSample {
   RadioPayload payload;
@@ -22,9 +19,8 @@ RadioSample rxQueue[kQueueSize];
 volatile uint8_t readIndex = 0;
 volatile uint8_t writeIndex = 0;
 
-TilePresence tiles[kTileCount];
-bool pending[kTileCount];
-uint32_t lastRefresh = 0;
+TileReaderReports reports;
+bool radioReady = false;
 
 void startReceiver() {
   NRF_RADIO->PACKETPTR = reinterpret_cast<uint32_t>(&rxPayload);
@@ -49,44 +45,11 @@ bool popSample(RadioSample& sample) {
   return available;
 }
 
-void processSample(const RadioSample& sample) {
-  TileReport report{};
-  if (!decodeRadio(sample.payload, report)) return;
-  for (size_t i = 0; i < kTileCount; ++i) {
-    if (report.tile == kWatchedTiles[i]) {
-      if (tiles[i].update({report, sample.rssi}, sample.receivedAt)) pending[i] = true;
-      return;
-    }
-  }
-}
-
-bool configureAllowlist() {
-  bool seen[kMaxTileNumber + 1]{};
-  for (size_t i = 0; i < kTileCount; ++i) {
-    const uint8_t tile = kWatchedTiles[i];
-    if (tile == 0 || tile > kMaxTileNumber || seen[tile]) return false;
-    seen[tile] = true;
-    tiles[i].report.tile = tile;
-    pending[i] = true;
-  }
-  return true;
-}
-
-bool configured = false;
-
 void sendPendingReport() {
-  static size_t nextTile = 0;
   if (Serial1.availableForWrite() < int(kUartBufferSize)) return;
-  for (size_t offset = 0; offset < kTileCount; ++offset) {
-    const size_t index = (nextTile + offset) % kTileCount;
-    if (!pending[index]) continue;
-    char line[kUartBufferSize];
-    const size_t length = encodeUart(tiles[index].report, tiles[index].rssi, line);
-    if (length) Serial1.write(reinterpret_cast<const uint8_t*>(line), length);
-    pending[index] = false;
-    nextTile = (index + 1) % kTileCount;
-    return;
-  }
+  char line[kUartBufferSize];
+  const size_t length = reports.takePending(line);
+  if (length) Serial1.write(reinterpret_cast<const uint8_t*>(line), length);
 }
 
 }  // namespace
@@ -112,12 +75,8 @@ extern "C" void RADIO_IRQHandler() {
 void setup() {
   Serial.begin(115200);
   Serial1.begin(ballpoint::kUartBaud);
-  configured = configureAllowlist();
-  if (!configured) {
-    Serial.println("Ballpoint: invalid tile allowlist");
-    return;
-  }
-  if (configureTileRadio()) {
+  radioReady = configureTileRadio();
+  if (radioReady) {
     startReceiver();
     Serial.println("Ballpoint tile reader ready");
   } else {
@@ -126,22 +85,17 @@ void setup() {
 }
 
 void loop() {
-  if (!configured) {
+  if (!radioReady) {
     delay(100);
     return;
   }
 
   RadioSample sample;
-  for (uint8_t i = 0; i < kQueueSize && popSample(sample); ++i) processSample(sample);
-
-  const uint32_t now = millis();
-  const bool refresh = now - lastRefresh >= kUartRefreshMs;
-  if (refresh) lastRefresh = now;
-  for (size_t i = 0; i < kTileCount; ++i) {
-    const bool expired = tiles[i].expire(now, kRadioExpiryMs);
-    if (expired || refresh) pending[i] = true;
+  for (uint8_t i = 0; i < kQueueSize && popSample(sample); ++i) {
+    reports.receive(sample.payload, sample.rssi, sample.receivedAt);
   }
 
+  reports.update(millis());
   sendPendingReport();
   delay(1);
 }

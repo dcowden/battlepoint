@@ -1,8 +1,10 @@
 #include <Adafruit_NeoPixel.h>
 #include <Adafruit_TinyUSB.h>
+#include <Bounce2.h>
 #include <Wire.h>
 #include <math.h>
 
+#include "tile_inputs.h"
 #include "tile_radio.h"
 
 namespace {
@@ -13,18 +15,34 @@ static_assert(BALLPOINT_TILE_NUMBER > 0 && BALLPOINT_TILE_NUMBER <= kMaxTileNumb
               "Choose a Ballpoint tile number from 1 to 99");
 constexpr uint8_t kTileNumber = BALLPOINT_TILE_NUMBER;
 constexpr bool kPositiveZIsBlue = true;
-constexpr uint8_t kLedPin = 4;
-constexpr uint8_t kSdaPin = 22;
-constexpr uint8_t kSclPin = 24;
+#if defined(NICENANO)
+constexpr uint8_t kLedPin = 17;         // P0.17
+constexpr uint8_t kBlueSwitchPin = 20;  // P0.20
+constexpr uint8_t kRedSwitchPin = 32;   // P1.00
+constexpr uint8_t kSdaPin = 22;         // P0.22
+constexpr uint8_t kSclPin = 24;         // P0.24
+#elif defined(SEEED_XIAO_NRF52840)
+constexpr uint8_t kLedPin = D2;
+constexpr uint8_t kBlueSwitchPin = D0;
+constexpr uint8_t kRedSwitchPin = D1;
+constexpr uint8_t kSdaPin = PIN_WIRE_SDA;  // D4
+constexpr uint8_t kSclPin = PIN_WIRE_SCL;  // D5
+#else
+#error "Select the nice_nano or seeed_xiao_nrf52840 board environment."
+#endif
 constexpr uint8_t kMagnetometerAddress = 0x2C;
+constexpr uint16_t kSwitchDebounceMs = 20;
 constexpr uint32_t kBaselineMs = 1000;
 constexpr uint32_t kSensorTimeoutMs = 250;
 constexpr uint32_t kSensorRetryMs = 1000;
 
 Adafruit_NeoPixel led(1, kLedPin, NEO_GRB + NEO_KHZ800);
+Bounce redSwitch;
+Bounce blueSwitch;
 alignas(4) RadioPayload txPayload;
 bool radioReady = false;
 
+bool magnetometerPresent = false;
 bool sensorConfigured = false;
 bool baselineStarted = false;
 bool calibrated = false;
@@ -69,7 +87,7 @@ void setLed(uint8_t red, uint8_t green, uint8_t blue) {
   led.show();
 }
 
-void updateSensor(uint32_t now, TileReport& report) {
+void updateSensor(uint32_t now, TileReading& reading) {
   if (!sensorConfigured && now - lastConfigureAttempt >= kSensorRetryMs) {
     lastConfigureAttempt = now;
     sensorConfigured = configureSensor();
@@ -83,9 +101,7 @@ void updateSensor(uint32_t now, TileReport& report) {
       baselineStarted = false;
       filterStarted = false;
       occupied = false;
-      report.state = TileState::Unavailable;
-      report.strength = 0;
-      setLed(0, 0, 0);
+      reading = {TileState::Unavailable, 0};
     }
     return;
   }
@@ -127,16 +143,27 @@ void updateSensor(uint32_t now, TileReport& report) {
   }
 
   if (!occupied) {
-    report.state = TileState::Empty;
-    report.strength = 0;
-    setLed(255, 0, 0);
+    reading = {TileState::Empty, 0};
     return;
   }
 
-  report.state = ((filteredZ >= 0.0f) == kPositiveZIsBlue) ? TileState::Blue : TileState::Red;
-  report.strength = filteredMagnitude >= kMaxStrength ? kMaxStrength : uint16_t(filteredMagnitude + 0.5f);
-  if (filteredMagnitude >= 1100.0f) setLed(0, 180, 0);
-  else setLed(255, 180, 0);
+  reading.state = ((filteredZ >= 0.0f) == kPositiveZIsBlue) ? TileState::Blue : TileState::Red;
+  reading.strength = filteredMagnitude >= kMaxStrength ? kMaxStrength : uint16_t(filteredMagnitude + 0.5f);
+}
+
+void showReading(const TileReading& reading) {
+  if (reading.strength != 0) {
+    if (filteredMagnitude >= 1100.0f) setLed(0, 180, 0);
+    else setLed(255, 180, 0);
+    return;
+  }
+  switch (reading.state) {
+    case TileState::Red: setLed(255, 0, 0); break;
+    case TileState::Blue: setLed(0, 0, 255); break;
+    case TileState::Both: setLed(180, 0, 180); break;
+    case TileState::Empty: setLed(magnetometerPresent ? 255 : 0, 0, 0); break;
+    case TileState::Unavailable: setLed(0, 0, 0); break;
+  }
 }
 
 void sendReport(const TileReport& report) {
@@ -157,10 +184,15 @@ void setup() {
   led.begin();
   led.setBrightness(64);
   setLed(0, 0, 0);
+  redSwitch.attach(kRedSwitchPin, INPUT_PULLUP);
+  redSwitch.interval(kSwitchDebounceMs);
+  blueSwitch.attach(kBlueSwitchPin, INPUT_PULLUP);
+  blueSwitch.interval(kSwitchDebounceMs);
   Wire.setPins(kSdaPin, kSclPin);
   Wire.begin();
   lastConfigureAttempt = lastSample = millis();
-  sensorConfigured = configureSensor();
+  magnetometerPresent = sensorConfigured = configureSensor();
+  if (!magnetometerPresent) Wire.end();
   randomSeed(NRF_FICR->DEVICEID[0] ^ kTileNumber);
 
   radioReady = configureTileRadio();
@@ -169,16 +201,25 @@ void setup() {
     NRF_RADIO->PACKETPTR = reinterpret_cast<uint32_t>(&txPayload);
     NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk;
   }
-  Serial.printf("Ballpoint CS-%02u radio %s\n", unsigned(kTileNumber), radioReady ? "ready" : "clock failed");
+  Serial.printf("Ballpoint CS-%02u radio %s, %s\n", unsigned(kTileNumber),
+                radioReady ? "ready" : "clock failed",
+                magnetometerPresent ? "switches and magnetometer" : "switch-only mode");
 }
 
 void loop() {
   static TileReport report{TileState::Unavailable, kTileNumber, "PT-UNK", 0};
+  static TileReading magnet{magnetometerPresent ? TileState::Unavailable : TileState::Empty, 0};
   static uint32_t lastSend = 0;
   static uint32_t sendInterval = 0;
   const uint32_t now = millis();
   const TileState previous = report.state;
-  updateSensor(now, report);
+  redSwitch.update();
+  blueSwitch.update();
+  if (magnetometerPresent) updateSensor(now, magnet);
+  const TileReading reading = resolveTileReading(redSwitch.read() == LOW, blueSwitch.read() == LOW, magnet);
+  report.state = reading.state;
+  report.strength = reading.strength;
+  showReading(reading);
 
   if (report.state != previous) {
     sendReport(report);

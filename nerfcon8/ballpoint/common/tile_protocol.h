@@ -17,7 +17,7 @@ constexpr uint8_t kMaxTileNumber = 99;
 constexpr uint16_t kMaxStrength = 9999;
 constexpr char kUnknownPlayer[] = "PT-UNK";
 
-enum class TileState : char { Unavailable = 'U', Empty = 'N', Red = 'R', Blue = 'B' };
+enum class TileState : char { Unavailable = 'U', Empty = 'N', Red = 'R', Blue = 'B', Both = 'T' };
 
 struct TileReport {
   TileState state;
@@ -41,6 +41,7 @@ inline bool validTileReport(const TileReport& report) {
     case TileState::Empty:
     case TileState::Red:
     case TileState::Blue:
+    case TileState::Both:
       break;
     default:
       return false;
