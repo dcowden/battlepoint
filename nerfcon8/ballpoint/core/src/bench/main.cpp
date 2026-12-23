@@ -94,6 +94,7 @@ bool motorReady = false;
 #ifdef BALLPOINT_GAME
 constexpr uint8_t kScoreModuleId = 1;
 constexpr uint8_t kSpeedTeamModuleId = 2;
+constexpr uint32_t kPanelStartupMs = 500;
 constexpr uint8_t kDfPlayerRxPin = 33;
 constexpr uint8_t kDfPlayerTxPin = 32;
 DfPlayerPlayback audioPlayback;
@@ -118,9 +119,11 @@ BallpointConfig fallbackConfig() {
 BallpointConfig activeConfig = fallbackConfig();
 PanelInputs panelInputs(kSpeedTeamModuleId, false);
 BallScoring scoring;
+RoundStart roundStart;
 GameStackLight gameStackLight(stackLightPixels);
 ConveyorInputs gameInputs(activeConfig.team, activeConfig.localSwitchEnabled, false);
-bool restartAfterGameEnd = false;
+uint32_t panelStartedAt = 0;
+bool havePanelTeam = false;
 #endif
 bool conveyorEnabled = true;
 bool waitForSwitchRelease = false;
@@ -193,6 +196,13 @@ void showBallIndicator(CRGB color) {
   FastLED.show();
 }
 
+#ifdef BALLPOINT_GAME
+bool updateGameStack(uint32_t now, bool force = false) {
+  const bool modePreview = roundStart.waiting() && !scoring.finished() && !colorAutotuning;
+  return gameStackLight.update(activeConfig, scoring, now, force, modePreview);
+}
+#endif
+
 void handleStackLight(const char* args) {
 #ifdef BALLPOINT_GAME
   if (scoring.won()) {
@@ -200,7 +210,7 @@ void handleStackLight(const char* args) {
     return;
   }
   if (strcmp(args, " AUTO") == 0) {
-    gameStackLight.update(activeConfig, scoring, millis(), true);
+    updateGameStack(millis(), true);
     FastLED.show();
     Serial.println("STACK AUTO");
     return;
@@ -210,7 +220,7 @@ void handleStackLight(const char* args) {
       if (args[6] != ' ' || strcmp(args + 7, color.name) != 0) continue;
       const uint32_t now = millis();
       gameStackLight.flashBall(CRGB(uint32_t(color.color)), now);
-      if (gameStackLight.update(activeConfig, scoring, now)) FastLED.show();
+      if (updateGameStack(now)) FastLED.show();
       Serial.printf("STACK FLASH %s GPIO%u brightness=%u/255\n", color.name, unsigned(kStackLightPin),
                     unsigned(gameStackLight.brightness()));
       return;
@@ -301,29 +311,41 @@ uint16_t randomAmbientTrack() {
   return first + esp_random() % count;
 }
 
-void startNewRound(GameEnd previousEnd) {
-  if (!colorAutotuning) {
-    const bool chuteClear = haveSample && samplesUntilSettled == 0 && latest.clear <= detector.exitThreshold();
-    const bool canResume = (conveyorEnabled || restartAfterGameEnd) && !conveyorStep.running() &&
-                           (previousEnd != GameEnd::ChuteBlocked || chuteClear);
-    stopConveyor();
-    conveyorEnabled = canResume;
-  }
-  restartAfterGameEnd = false;
+void resetRoundEffects() {
   waitForSwitchRelease = true;
   detector.reset();
   ballCount = 0;
   ballIndicatorOn = false;
   ballIndicator[0] = CRGB::Black;
   gameStackLight.reset();
-  gameSounds.newRound(randomAmbientTrack());
+}
+
+void selectRoundMode() {
+  if (!colorAutotuning) {
+    stopConveyor();
+    ConveyorStepResult finished{};
+    const auto stepEnd = conveyorStep.abort(ConveyorStepEnd::Stopped, finished);
+    if (stepEnd != ConveyorStepEnd::None) printStepResult(stepEnd, finished);
+    conveyorEnabled = true;
+  }
+  roundStart.wait();
+  resetRoundEffects();
+  gameSounds.intermission(randomAmbientTrack());
+  Serial.printf("GAME READY team=%s. Press the local switch to start.\n", gameTeamName());
+}
+
+void startNewRound() {
+  scoring = {};
+  resetRoundEffects();
+  conveyorEnabled = true;
+  gameSounds.start();
   Serial.printf("GAME NEW team=%s score=0/%u\n", gameTeamName(), unsigned(activeConfig.scoreToWin));
 }
 
 void reportVictoryIfReached(uint32_t now, bool winningHit = false) {
   if (!conveyorEnabled || conveyorStep.running() || !scoring.updateVictory(activeConfig.scoreToWin)) return;
   stopConveyor();
-  restartAfterGameEnd = true;
+  roundStart.wait();
   const auto winner = scoring.winner(activeConfig.team);
   gameStackLight.startVictory(winner, now);
   gameSounds.end(GameEnd::Victory, now, winningHit, randomAmbientTrack());
@@ -338,17 +360,25 @@ void updateMotor(Proximity& input, uint32_t now) {
   PanelReadings readings;
   panelInputs.read(kScoreModuleId, 1, now, readings.scoreToWin);
   panelInputs.read(kSpeedTeamModuleId, 1, now, readings.speed);
-  panelInputs.read(kSpeedTeamModuleId, 2, now, readings.team);
+  const bool teamAvailable = panelInputs.read(kSpeedTeamModuleId, 2, now, readings.team) &&
+                             readings.team >= -1 && readings.team <= 1;
   potRaw = readings.speed >= 0 ? min(readings.speed, kPanelSpeedMax) : -1;
-  const GameEnd previousEnd = scoring.endReason();
-  if (applyPanelConfiguration(activeConfig, ControlPanel(fallbackConfig()).read(readings), scoring)) {
-    startNewRound(previousEnd);
+  const auto panelConfig = ControlPanel(fallbackConfig()).read(readings);
+  // Adopt the switch's initial position while the panel comes online at boot.
+  if (teamAvailable && !havePanelTeam && now - panelStartedAt < kPanelStartupMs) activeConfig.team = panelConfig.team;
+  havePanelTeam |= teamAvailable;
+  const bool modeChanged = applyPanelConfiguration(activeConfig, panelConfig, scoring);
+  if (modeChanged) selectRoundMode();
+  if (roundStart.update(occupancy.occupied(), !modeChanged && !colorAutotuning &&
+                        !conveyorStep.running() && gameSounds.readyForRound())) {
+    startNewRound();
   }
   tileInputs.poll(now);
   gameInputs = ConveyorInputs(activeConfig.team, activeConfig.localSwitchEnabled, occupancy.occupied());
   for (const auto& tile : tileInputs.records()) gameInputs.addTile(tile.report.state);
   const double playRpm = gameInputs.targetRpm(activeConfig.minRpm);
   const bool held = playRpm > 0.0;
+  const bool playing = !roundStart.waiting();
   reportVictoryIfReached(now);
 #else
 #ifdef BALLPOINT_BENCH_ESPNOW
@@ -360,6 +390,7 @@ void updateMotor(Proximity& input, uint32_t now) {
 #endif
   const double playRpm = conveyorTargetRpm(potRaw, kPotRawMin, kPotRawMax);
   const bool held = occupancy.occupied();
+  constexpr bool playing = true;
 #endif
   portENTER_CRITICAL(&encoderMux);
   lastEncoderReading = {encoderFeedback.count, encoderFeedback.lastEdgeUs, encoderFeedback.periodUs};
@@ -381,10 +412,7 @@ void updateMotor(Proximity& input, uint32_t now) {
   if (wasTesting && !conveyorStep.running()) waitForSwitchRelease = held;
 
   const bool requested = calibratingDrive || (enabled && (conveyorStep.running() ? conveyorStep.driving() :
-                                                         held && !waitForSwitchRelease));
-#ifdef BALLPOINT_GAME
-  if (requested && !colorAutotuning && !wasTesting && !scoring.finished()) gameSounds.start();
-#endif
+                                                         playing && held && !waitForSwitchRelease));
   if (conveyorStep.running()) {
     targetRpm = conveyorStep.driving() ? conveyorStep.targetRpm() : 0.0;
   } else {
@@ -532,7 +560,9 @@ void pollAudioEvents() {
   if (!player.available()) return;
   const auto type = player.readType();
   const int value = player.read();
-  if (type == DFPlayerFeedBack && player.readCommand() == 0x48 && value > 0) audioPlayback.cardReady();
+  if (type == DFPlayerCardOnline || (type == DFPlayerFeedBack && player.readCommand() == 0x48 && value > 0)) {
+    audioPlayback.cardReady();
+  }
   if (type == DFPlayerCardRemoved) audioPlayback.cardUnavailable();
   if (type == DFPlayerError && audioPlayback.ready()) {
     Serial.printf("DFPLAYER playback error=%d\n", value);
@@ -796,7 +826,6 @@ void startColorAutotune(BallSensor::Gain gain) {
     return;
   }
   conveyorEnabled = false;
-  restartAfterGameEnd = false;
   updateMotor(proximity, millis());
   resetPassage();
   lampBeforeAutotune = sensorLightOn;
@@ -859,14 +888,14 @@ void updateSensor(uint32_t now) {
     processColorAutotune(latest, now);
     return;
   }
-  if (scoring.endReason() == GameEnd::ChuteBlocked) return;
+  if (roundStart.waiting()) return;
 #endif
   BallPassage passage{};
   const bool passed = detector.update(latest, passage);
 #ifdef BALLPOINT_GAME
-  if (scoring.updateBlockage(conveyorEnabled && detector.occupied(), now)) {
+  if (scoring.updateBlockage(targetRpm > 0.0 && detector.occupied(), now)) {
     stopConveyor();
-    restartAfterGameEnd = true;
+    roundStart.wait();
     gameSounds.end(GameEnd::ChuteBlocked, now, false, randomAmbientTrack());
     ballIndicatorOn = false;
     showBallIndicator(CRGB::Orange);
@@ -905,9 +934,10 @@ void updateSensor(uint32_t now) {
                       double(reflected.red), double(reflected.green), double(reflected.blue));
       }
     }
-    if (conveyorEnabled && !conveyorStep.running() && scoring.recordBall(activeConfig.team, scoringColor(passage.color))) {
+    const TeamColor scoreColor = scoringColor(passage.color);
+    if (conveyorEnabled && !conveyorStep.running() && scoring.recordBall(activeConfig.team, scoreColor)) {
       Serial.printf("SCORE %u/%u\n", unsigned(scoring.total()), unsigned(activeConfig.scoreToWin));
-      gameSounds.scored();
+      gameSounds.scored(scoreColor);
       reportVictoryIfReached(now, true);
     }
 #endif
@@ -933,7 +963,9 @@ TileCounts tileCounts() {
 }
 
 const char* gameStateName() {
-  return scoring.finished() ? "GAMEOVER" : conveyorEnabled ? "RUNNING" : "STOPPED";
+  if (scoring.finished()) return "GAMEOVER";
+  if (roundStart.waiting()) return "READY";
+  return conveyorEnabled ? "RUNNING" : "STOPPED";
 }
 #endif
 
@@ -1050,7 +1082,7 @@ enum class SpeedTest { Single, Autotune, Sweep };
 void startSpeedTest(SpeedTest test, const char* args = nullptr) {
 #ifdef BALLPOINT_GAME
   if (scoring.finished()) {
-    Log.infoln("Game over. Change team mode or reboot to start a new game.");
+    Log.infoln("Game over. Press the local switch when ready to start a new round.");
     return;
   }
 #endif
@@ -1187,8 +1219,8 @@ void handleCommand(const char* line) {
 #endif
   if (strcmp(line, "RUN") == 0) {
 #ifdef BALLPOINT_GAME
-    if (scoring.finished()) {
-      Log.infoln("Game over. Change team mode or reboot to start a new game.");
+    if (roundStart.waiting()) {
+      Log.infoln("Press the local switch to start the round.");
       return;
     }
 #endif
@@ -1202,7 +1234,6 @@ void handleCommand(const char* line) {
   } else if (strcmp(line, "STOP") == 0) {
     conveyorEnabled = false;
 #ifdef BALLPOINT_GAME
-    restartAfterGameEnd = false;
     if (colorAutotuning) endColorAutotune("cancelled; previous calibration kept", true);
 #endif
 #ifdef BALLPOINT_BENCH_ESPNOW
@@ -1211,8 +1242,8 @@ void handleCommand(const char* line) {
     updateMotor(proximity, millis());
 #ifdef BALLPOINT_GAME
     scoring.resetBlockageTimer();
-    Log.infoln(scoring.finished() ? "Game over. Change team mode or reboot to start a new game."
-                                  : "Game paused. Enter RUN to resume.");
+    Log.infoln(roundStart.waiting() ? "Press the local switch to start the round."
+                                    : "Game paused. Enter RUN to resume.");
   } else if (strcmp(line, "PACKETS ON") == 0 || strcmp(line, "PACKETS OFF") == 0) {
     const bool enabled = strcmp(line, "PACKETS ON") == 0;
     tileInputs.setEspNowTrace(enabled);
@@ -1285,7 +1316,7 @@ void handleCommand(const char* line) {
     Serial.println("COLOR AUTOTUNE [4X|16X], COLOR AUTOTUNE CANCEL, SETTINGS SHOW, SETTINGS SAVE");
     Serial.println("DRIVE <startup PWM 750-1000> <20 RPM feedforward PWM 600-850>");
     Serial.println("SETTINGS FALLBACK <team -1/0/1> <min RPM 30-120> <win target> <local 0/1>");
-    Log.infoln("Change team mode or reboot to start a new game. PACKETS ON or PACKETS OFF toggles ESP-NOW packet tracing.");
+    Log.infoln("Team mode selects the next round. Press the local switch to start. PACKETS ON or OFF toggles tracing.");
 #elif defined(BALLPOINT_BENCH_ESPNOW)
     Log.infoln("RADIO ON enables tile drive. RADIO OFF returns to switch control.");
 #endif
@@ -1359,6 +1390,8 @@ void setup() {
 #ifdef BALLPOINT_GAME
   const auto resetReason = esp_reset_reason();
   Serial.printf("RESET reason=%d%s\n", int(resetReason), resetReason == ESP_RST_BROWNOUT ? " BROWNOUT" : "");
+  audioPlayback.begin(millis());
+  audioPlayer();
   loadReceiverSettings();
 #else
   detector.setThresholds(kBallClearEnter, kBallClearExit);
@@ -1368,8 +1401,8 @@ void setup() {
   FastLED.addLeds<NEOPIXEL, kStackLightPin>(stackLightPixels, kStackLightPixelCount);
   showBallIndicator(CRGB::Black);
 #ifdef BALLPOINT_GAME
-  Log.infoln("Ballpoint ready. Press Q for status.");
-  gameSounds.newRound(randomAmbientTrack());
+  Log.infoln("Ballpoint ready. Press the local switch to start. Press Q for status.");
+  gameSounds.intermission(randomAmbientTrack());
   tileInputs.setEspNowTrace(true);
   if (!tileInputs.begin(true)) Log.errorln("ESP-NOW tile receiver failed to start");
 #else
@@ -1383,6 +1416,7 @@ void setup() {
   if (!motorReady) Log.errorln("PWM initialization failed");
 
 #ifdef BALLPOINT_GAME
+  panelStartedAt = millis();
   busReady = panelInputs.begin(kSdaPin, kSclPin);
 #else
   pinMode(kPotPin, INPUT);
@@ -1424,7 +1458,7 @@ void loop() {
   updateSensor(now);
 #ifdef BALLPOINT_GAME
   const auto effectsAt = millis();
-  if (gameStackLight.update(activeConfig, scoring, effectsAt)) FastLED.show();
+  if (updateGameStack(effectsAt)) FastLED.show();
   gameSounds.update(effectsAt, gameStackLight.victoryDanceFinished(effectsAt));
   serviceAudio(effectsAt);
 #endif

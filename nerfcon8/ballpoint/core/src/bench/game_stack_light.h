@@ -49,16 +49,22 @@ class GameStackLight {
     return victory_ && flashCount_ == 0 && now - victoryAt_ >= kVictoryDurationMs;
   }
 
-  bool update(const BallpointConfig& config, const BallScoring& score, uint32_t now, bool force = false) {
+  bool update(const BallpointConfig& config, const BallScoring& score, uint32_t now, bool force = false,
+              bool modePreview = false) {
     if (flashCount_ != 0) {
       advanceBallFlash(now);
       if (flashCount_ != 0) return drawBallFlash(now, force);
     }
-    const bool changed = !victory_ && setScore(config, score);
+    const bool changed = !victory_ && (modePreview ? setMode(config.team) : setScore(config, score));
     // Derive the phase from the victory event so a late loop cannot shift the cadence.
     const bool on = !victory_ || victoryDanceFinished(now) ||
                     ((now - victoryAt_) / kVictoryFlashIntervalMs) % 2 == 0;
-    if (drawn_ && !force && !changed && on == lastOn_) return false;
+    return drawMeter(on, force || changed);
+  }
+
+ private:
+  bool drawMeter(bool on, bool refresh) {
+    if (drawn_ && !refresh && on == lastOn_) return false;
 
     if (on) {
       updateLedMeter(&meter_);
@@ -71,7 +77,6 @@ class GameStackLight {
     return true;
   }
 
- private:
   static constexpr uint32_t kVictoryFlashIntervalMs = 333;
   static constexpr uint32_t kVictoryDurationMs = 20000;
   static constexpr uint32_t kFlashIntervalMs = 100;
@@ -119,6 +124,16 @@ class GameStackLight {
       }
     }
 
+    return setMeter(value, maximum, foreground, background);
+  }
+
+  bool setMode(::Team team) {
+    const CRGB color = team == RED ? CRGB::Red : CRGB::Blue;
+    const bool split = team == NEUTRAL;
+    return setMeter(1, split ? 2 : 1, color, split ? CRGB::Red : CRGB::Black);
+  }
+
+  bool setMeter(int value, int maximum, CRGB foreground, CRGB background) {
     if (value == meter_.val && maximum == meter_.max_val &&
         foreground == meter_.fgColor && background == meter_.bgColor) return false;
     configureMeter(&meter_, maximum, value, foreground, background);

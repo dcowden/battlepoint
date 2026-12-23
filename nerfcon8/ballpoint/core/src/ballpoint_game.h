@@ -82,6 +82,24 @@ class ConveyorInputs {
   uint16_t active_;
 };
 
+class RoundStart {
+ public:
+  void wait() { waiting_ = true; }
+  bool waiting() const { return waiting_; }
+
+  bool update(bool pressed, bool allowed) {
+    const bool newPress = pressed && !wasPressed_;
+    wasPressed_ = pressed;
+    if (!waiting_ || !newPress || !allowed) return false;
+    waiting_ = false;
+    return true;
+  }
+
+ private:
+  bool waiting_ = true;
+  bool wasPressed_ = true;
+};
+
 inline TeamColor scoringColor(BallColor color) {
   switch (color) {
     case BallColor::Red: return COLOR_RED;
