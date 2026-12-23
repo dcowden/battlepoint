@@ -1,0 +1,8 @@
+{
+  "mcu": "attiny1624",
+  "controls": [
+    {"id": 1, "type": "pot", "pins": ["PA4"]},
+    {"id": 2, "type": "team_switch", "pins": ["PA5", "PA6"]},
+    {"id": 3, "type": "bcd_scan", "pins": ["PA7", "PB3", "PB2", "PA1", "PA2", "PA3"]}
+  ]
+}

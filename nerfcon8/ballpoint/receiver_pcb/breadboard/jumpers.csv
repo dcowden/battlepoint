@@ -1,0 +1,29 @@
+Wire,Net,From,To,Function
+W01,GND,L-19,M-19,Outer-left ground
+W02,GND,M-24,S-24,Motor supply ground to logic ground
+W03,GND,S-01,R-01,Outer-right ground
+W04,3.3V,L+25,S+25,Outer-left 3.3 V
+W05,3.3V,S+02,R+02,Outer-right 3.3 V
+W06,GND,L:A25,M-05,ESP32 ground
+W07,3.3V,L:A12,S+16,ESP32 3V3 to logic rail
+W08,GND,L:A05,M-21,HW-627 ground
+W09,5V,L:B04,M+22,HW-627 VCC
+W10,GND,L:A03,M-23,HW-627 IN2
+W11,5V,M+15,R:E13,NeoPixel supply
+W12,GND,R-12,R:B16,TCS34725 ground
+W13,3.3V,R+13,R:B15,TCS34725 VIN
+W14,GND,R-16,R:B11,NeoPixel ground
+W15,3.3V,S+11,R:I17,Pot high lug
+W16,GND,S-13,R:I15,Pot ground
+W17,GND,S-06,R:I21,Local switch ground
+W18,GND,S-19,R:I08,Optointerrupter common
+W19,SW,L:A22,R:I22,GPIO27 to local switch
+W20,TCS_LED,L:A21,R:E21,GPIO26 to sensor LED
+W21,SDA,L:I17,R:E19,GPIO21 to sensor SDA
+W22,SCL,L:I14,R:E18,GPIO22 to sensor SCL
+W23,PIXEL_GPIO,L:I13,R:D14,GPIO23 to NeoPixel resistor
+W24,POT,L:A16,R:I16,GPIO34 to pot wiper
+W25,ENC_RX,L:A17,R:G09,GPIO35 to optical receiver
+W26,PWM,L:A20,L:A02,GPIO25 to HW-627 IN1
+W27,MOTOR_1,L:H06,R:E06,Driver OUT1 to motor lead 1
+W28,MOTOR_2,L:H05,R:E05,Driver OUT2 to motor lead 2

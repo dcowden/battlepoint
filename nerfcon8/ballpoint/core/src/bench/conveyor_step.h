@@ -9,6 +9,9 @@ constexpr uint32_t kConveyorStepMaxMs = 20000;
 constexpr uint32_t kConveyorStepSampleMs = 25;
 constexpr uint32_t kConveyorStepBaselineMs = 500;
 constexpr uint32_t kConveyorStepCoastMs = 1500;
+constexpr double kConveyorSweepTargets[] = {40, 60, 80, 100, 120, 140, 160, 170};
+constexpr unsigned kConveyorSweepStepCount = sizeof(kConveyorSweepTargets) / sizeof(kConveyorSweepTargets[0]);
+constexpr uint32_t kConveyorSweepStepMs = 30000 / kConveyorSweepStepCount;
 
 enum class ConveyorStepEnd { None, Complete, Stopped, EncoderFault };
 
@@ -52,6 +55,12 @@ class ConveyorStep {
     return true;
   }
 
+  bool startSweep(uint32_t now) {
+    if (!start(kConveyorSweepTargets[0], kConveyorSweepStepMs, now)) return false;
+    sequence_ = Sequence::Sweep;
+    return true;
+  }
+
   bool running() const { return phase_ != Phase::Idle; }
   bool driving() const { return phase_ == Phase::Drive; }
   uint32_t durationMs() const { return driveDurationMs_; }
@@ -61,11 +70,21 @@ class ConveyorStep {
   ConveyorStepEnd update(uint32_t now, ConveyorStepResult& finished) {
     const uint32_t elapsedMs = now - phaseStartedAt_;
     if (phase_ == Phase::Baseline && elapsedMs >= kConveyorStepBaselineMs) {
+      if (sequence_ == Sequence::Sweep) sweepStartedAt_ = now;
       setPhase(Phase::Drive, now);
     } else if (phase_ == Phase::Drive && elapsedMs >= driveDurationMs_) {
       finished = result_;
       if (sequence_ == Sequence::Full) {
         startHold(Sequence::Crawl, 7.0, 8000, now);
+      } else if (sequence_ == Sequence::Sweep) {
+        // Use the original drive start so a late loop cannot extend the sweep.
+        const unsigned step = (now - sweepStartedAt_) / kConveyorSweepStepMs;
+        if (step < kConveyorSweepStepCount) {
+          startHold(Sequence::Sweep, kConveyorSweepTargets[step], kConveyorSweepStepMs,
+                    sweepStartedAt_ + step * kConveyorSweepStepMs);
+        } else {
+          setPhase(Phase::Coast, now);
+        }
       } else {
         setPhase(Phase::Coast, now);
       }
@@ -115,7 +134,7 @@ class ConveyorStep {
 
  private:
   enum class Phase { Idle, Baseline, Drive, Coast };
-  enum class Sequence { Single, Pulse, Full, Crawl };
+  enum class Sequence { Single, Pulse, Full, Crawl, Sweep };
 
   void startHold(Sequence sequence, double rpm, uint32_t durationMs, uint32_t now) {
     sequence_ = sequence;
@@ -135,6 +154,7 @@ class ConveyorStep {
   Phase phase_ = Phase::Idle;
   uint32_t driveDurationMs_ = 0;
   uint32_t traceStartedAt_ = 0;
+  uint32_t sweepStartedAt_ = 0;
   uint32_t phaseStartedAt_ = 0;
   uint32_t lastSampleAt_ = 0;
   Sequence sequence_ = Sequence::Single;

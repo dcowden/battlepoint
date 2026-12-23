@@ -17,13 +17,14 @@ struct RgbcSample {
 class BallSensor {
  public:
   enum class Reading { Sample, NotReady, BusError };
+  enum class Gain : uint8_t { X4 = 0x01, X16 = 0x02 };
 
   static constexpr uint8_t kIntegrationCycles = 4;  // 9.6 ms, 2.4 ms per cycle.
   static constexpr uint16_t kSampleIntervalMs = (kIntegrationCycles * 24u + 9u) / 10u + 2u;
   static constexpr uint16_t kSaturationCount = kIntegrationCycles >= 64 ? UINT16_MAX : kIntegrationCycles * 1024u;
 
   explicit BallSensor(TwoWire& wire) : wire_(wire) {}
-  bool begin();
+  bool begin(Gain gain = Gain::X4);
   Reading read(RgbcSample& sample);
   uint8_t probeAddress();
   bool readId(uint8_t& id);

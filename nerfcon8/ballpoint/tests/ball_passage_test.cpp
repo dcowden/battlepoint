@@ -101,6 +101,31 @@ void classifiesCapturedColorsAtPeakClear() {
   assert(event.color == BallColor::Unknown);
 }
 
+void calibratedPassesAcceptSeparatedRedVariantsAndRejectAnAmbiguousColor() {
+  // Replay the two logged red peaks against a representative empty chute near the Clear gate.
+  constexpr RgbcSample empty{60, 43, 25, 137};
+  constexpr RgbcSample red[]{ {71, 48, 29, 150}, {95, 55, 34, 188} };
+  ColorProfile profile{};
+  assert(reflectedColor(red[0], {60, 43, 25}, profile.centers[0]));
+  profile.centers[1] = {0.34f, 0.57f, 0.09f};
+  profile.centers[2] = {0.23f, 0.26f, 0.51f};
+  for (float& radius : profile.radii) radius = 0.025f;
+  assert(profile.valid());
+  BallPassageDetector detector;
+  assert(detector.setThresholds(142, 140));
+  detector.setColorProfile(profile);
+  BallPassage event{};
+  assert(!detector.update(empty, event));
+  for (const auto& sample : red) {
+    assert(!detector.update(sample, event));
+    assert(detector.update(empty, event));
+    assert(event.color == BallColor::Red);
+  }
+  const ColorPoint midpoint{0.445f, 0.41f, 0.145f};
+  assert(profile.classify(midpoint) == BallColor::Unknown);
+  assert(profile.classify({1.0f, 0.0f, 0.0f}) == BallColor::Unknown);
+}
+
 }  // namespace
 
 int main() {
@@ -109,4 +134,5 @@ int main() {
   resetWaitsForAnEmptyChute();
   thresholdsTakeEffectWithoutCountingABallAlreadyInView();
   classifiesCapturedColorsAtPeakClear();
+  calibratedPassesAcceptSeparatedRedVariantsAndRejectAnAmbiguousColor();
 }

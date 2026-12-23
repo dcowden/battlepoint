@@ -1,0 +1,42 @@
+{
+  "meta": {
+    "filename": "ATtiny1624_Qwiic_Compact.kicad_pro",
+    "version": 3
+  },
+  "board": {
+    "design_settings": {
+      "meta": {
+        "version": 2
+      },
+      "rules": {
+        "min_clearance": 0.4,
+        "min_track_width": 0.5,
+        "min_copper_edge_clearance": 0.5
+      }
+    }
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.4,
+        "track_width": 0.5
+      }
+    ],
+    "meta": {
+      "version": 4
+    },
+    "netclass_patterns": []
+  },
+  "schematic": {
+    "meta": {
+      "version": 1
+    }
+  },
+  "sheets": [
+    [
+      "9d639abc-64ea-5c4c-8e93-4a0404d2d6ef",
+      "Root"
+    ]
+  ]
+}

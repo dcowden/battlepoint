@@ -1,0 +1,17 @@
+Link,Net,From,To,Function
+W01,+3V3,H01,Y02,ESP32 to sensor VIN
+W02,+3V3,C01,C06,ESP32 to pot high terminal
+W03,+3V3,AB02,X30,3.3 V to the IR emitter resistor
+W04,GND,S01,S07,Join ESP32 J2 grounds
+W05,GND,T07,I14,Join ESP32 J1 and J2 grounds
+W06,GND,H14,K23,ESP32 to main ground strip
+W07,GND,C12,C14,Switch ground
+W08,GND,C07,A14,Pot ground
+W09,GND,Y03,AA01,Sensor ground
+W10,GND,Z25,M23,Motor harness ground
+W11,GND,N21,N23,HW-627 IN2 to ground
+W12,PIXEL_DIN,W02,E24,330 ohm resistor to NeoPixel DIN
+W13,MOTOR_PWM,I09,P20,GPIO25 to HW-627 IN1
+W14,SENSOR_LED,I10,Y08,GPIO26 to sensor LED
+W15,ENC_RX,H06,Y26,GPIO35 to optical receiver
+W16,SCL,S03,Y05,GPIO22 to sensor SCL

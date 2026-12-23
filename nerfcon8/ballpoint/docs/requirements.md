@@ -8,7 +8,7 @@ Draft for iteration. This station measures capture progress by counting balls th
 | --- | --- | --- |
 | `core/` | ESP32 game state, settings, conveyor, ball counting, audio and rollsign messages | The `esp32dev` target receives tile reports, polls panel inputs and plays a legacy DFPlayer startup clip. The separate `conveyor_bench` environment tests DRV8833 motor control, raw TCS34725 readings and one color event per detected passage. |
 | `tile/` | nRF52840 tile transmitter and station reader | One PlatformIO project for nice!nano and XIAO nRF52840. The transmitter reports pressure-switch or magnetometer presence. The reader filters and expires tile reports and forwards them to the ESP32 over UART. |
-| `input_module/` | ATtiny1614 panel input modules | One flash image, with separate EEPROM profiles for speed, team and the paired BCD wheels. |
+| `input_module/` | ATtiny1614 and ATtiny1624 panel input modules | Shared firmware source and EEPROM profiles for speed, team and the paired BCD wheels. |
 | `rollsign/` | ATtiny1614 rollsign controller | UART homing and positioning, optical pitch and index sensing, and DRV8411A motor control. |
 
 Open each project folder separately in VS Code with PlatformIO. From `nerfcon8/ballpoint`, build a project with `pio run -d <project folder>`. This builds locally without uploading.
@@ -24,7 +24,7 @@ Open each project folder separately in VS Code with PlatformIO. From `nerfcon8/b
 
 ### Conveyor
 
-- The speed potentiometer sets the maximum conveyor RPM from 30 to 175. During play, zero active inputs stops the motor, and one active input requests the 30 RPM operating minimum. With multiple available inputs, interpolate linearly from that minimum to the pot maximum at full occupancy. If there is only one available input, activating it requests the minimum. The optical encoder and speed loop regulate the setpoint.
+- The speed potentiometer sets the one-trigger conveyor speed from 30 to 120 RPM. Zero active inputs stops the motor. Two active inputs request halfway from the one-trigger speed to 175 RPM. Three or more active inputs request 175 RPM. The optical encoder and speed loop regulate the setpoint.
 - Each online tile contributes one available input, even when empty or occupied by the other team. A red or blue station counts a tile as active when only its own pad is pressed. A neutral station counts one active input when either pad, both pads, or magnet-only presence is detected. The enabled local switch is one available input for any station, active while pressed. Expired tiles leave both counts.
 - The game starts on boot. Keep the motor off until there is a valid active input, and stop it outside active play. Confirm the final driver's fault behavior on the bench.
 - The [conveyor bench build](conveyor-bench.md) uses a 5 V DRV8833 driver, GPIO25 PWM and a speed pot on GPIO34. A held switch on GPIO27 supplies one red occupant through the proximity interface. The PWM range while occupied is 25–100%, with a configurable floor. The interface can combine occupancy sources by team for the game firmware.
@@ -37,10 +37,9 @@ Open each project folder separately in VS Code with PlatformIO. From `nerfcon8/b
 
 ### Control panel
 
-- ATtiny1614 modules read the speed potentiometer, two four-bit BCD wheels and three-position team switch. The ESP32 polls them on I²C. The [panel input module guide](panel-inputs.md) defines wiring, EEPROM provisioning, module IDs and the wire format. A module can report multiple controls if its PCB has pins for them.
-- Input values refresh during operation as soon as they are stable. The firmware averages the pot samples, debounces the switch and wheels, and reports invalid BCD digits or contradictory switch contacts as unavailable. The BCD module reports `00` as zero. Decide what zero means for game rules.
-- The game reads a live configuration snapshot on the main loop. Apply team changes to future passes and keep the accumulated score. Evaluate a lowered target against the current score immediately during play. In the current implementation a target of zero disables victory.
-- The existing I²C module reports can populate the panel snapshot later. If a separate panel controller uses UART, define a versioned message with fixed-width team, speed, switch and target fields. SerialTransfer can handle UART framing and CRC. [SerialTransfer](https://github.com/PowerBroker2/SerialTransfer)
+- On the BallPoint receiver, ATtiny1624 module 1 reports the paired BCD wheels and module 2 reports the speed potentiometer and center-off team switch. The ESP32 polls both on I²C. The [panel input module guide](panel-inputs.md) defines wiring, EEPROM provisioning, module IDs and the wire format.
+- Input values refresh as soon as they are stable. The module averages the pot samples, debounces the switch and wheels, and reports invalid digits or contradictory switch contacts as unavailable. The game uses individual defaults for unavailable values or expired reports. BCD `00` uses the default win score.
+- The game reads a live configuration snapshot on the main loop. Apply team changes to future passes and keep the accumulated score. Evaluate a lowered target against the current score immediately during play.
 
 ### Game events and rollsign
 

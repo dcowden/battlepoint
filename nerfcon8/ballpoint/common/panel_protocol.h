@@ -103,9 +103,9 @@ public:
     return false;
   }
 
-private:
   bool fresh(uint32_t now) const { return online_ && now - lastSeen_ < kStaleMs; }
 
+private:
   Report report_{};
   uint32_t lastSeen_ = 0;
   bool online_ = false;

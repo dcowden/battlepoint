@@ -1,0 +1,25 @@
+Link,Net,From,To,Function
+W01,+3V3,E01,G01,ESP32 to 3.3 V rail
+W02,+3V3,G25,Y25,Join 3.3 V rails
+W03,+3V3,W02,Y02,Sensor VIN
+W04,GND,K01,S01,ESP32 J2 pin 1
+W05,GND,K07,S07,ESP32 J2 pin 7
+W06,GND,E14,A14,ESP32 J1 pin 14
+W07,GND,A21,S22,Join ground rails
+W08,GND,W03,S03,Sensor ground
+W09,GND,E26,A26,Pot ground
+W10,GND,W18,S18,Motor harness ground
+W11,GND,R14,S14,HW-627 IN2
+W12,GND,R16,S16,HW-627 ground
+W13,+5V,M15,O15,HW-627 VCC
+W14,+5V,M12,U10,NeoPixel power
+W15,+5V,M21,N21,Bulk capacitor and diode anode
+W16,ESP_5V,E19,I21,Diode cathode to ESP32
+W17,POT,E05,I26,GPIO34 to pot wiper
+W18,SWITCH,E11,C22,GPIO27 to local switch
+W19,ENC_RX,F06,U19,GPIO35 to optical receiver
+W20,MOTOR_PWM,F09,O13,GPIO25 to HW-627 IN1
+W21,SENSOR_LED,F10,W08,GPIO26 to sensor LED
+W22,SDA,K06,W06,GPIO21 to sensor SDA
+W23,SCL,K03,W05,GPIO22 to sensor SCL
+W24,PIXEL_3V3,K02,Q07,GPIO23 to 330 ohm resistor

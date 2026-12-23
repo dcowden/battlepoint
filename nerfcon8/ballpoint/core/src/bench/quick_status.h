@@ -27,6 +27,8 @@ class QuickStatus {
     return true;
   }
 
+  bool pending() const { return pending_; }
+
   bool poll(uint32_t now) {
     if (pending_) return now - pressedAt_ >= kDoubleTapMs && finish(now);
     if (!streaming_ || now - lastPrintAt_ < kIntervalMs) return false;

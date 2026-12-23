@@ -11,7 +11,15 @@ using namespace ballpoint::panel;
 
 static_assert(kReportSize <= TWI_BUFFER_LENGTH, "Panel reports must fit a Wire transaction");
 constexpr uint8_t kModePin = PIN_PA3;
-constexpr uint8_t kArduinoPins[] = {PIN_PA4, PIN_PA5, PIN_PA6, PIN_PA7, PIN_PB0, PIN_PB1, PIN_PB2, PIN_PB3};
+constexpr uint8_t kArduinoPins[] = {
+    PIN_PA0, PIN_PA1, PIN_PA2, PIN_PA3, PIN_PA4, PIN_PA5, PIN_PA6, PIN_PA7,
+    PIN_PB0, PIN_PB1, PIN_PB2, PIN_PB3,
+};
+#if defined(__AVR_ATtiny1624__)
+constexpr uint16_t kInputPins = kAttiny1624Inputs;
+#else
+constexpr uint16_t kInputPins = kAttiny1614Inputs;
+#endif
 constexpr uint32_t kSampleMs = 5;
 constexpr uint32_t kDiagnosticMs = 250;
 
@@ -26,10 +34,10 @@ bool ready = false;
 bool loadProfile() {
   uint8_t image[kProfileSize];
   EEPROM.get(0, image);
-  return decodeProfile(image, profile);
+  return decodeProfile(image, profile, kInputPins);
 }
 
-uint8_t arduinoPin(uint8_t code) { return kArduinoPins[code - 4]; }
+uint8_t arduinoPin(uint8_t code) { return kArduinoPins[code]; }
 
 bool activeLow(uint8_t code) { return digitalRead(arduinoPin(code)) == LOW; }
 
@@ -38,6 +46,16 @@ uint8_t readDigit(const uint8_t* bitPins) {
   for (uint8_t bit = 0; bit < 4; ++bit) {
     if (activeLow(bitPins[bit])) digit |= uint8_t(1u << bit);
   }
+  return digit;
+}
+
+uint8_t scanDigit(const uint8_t* bitPins, uint8_t common) {
+  const uint8_t pin = arduinoPin(common);
+  digitalWrite(pin, LOW);
+  pinMode(pin, OUTPUT);
+  delayMicroseconds(10);
+  const uint8_t digit = readDigit(bitPins);
+  pinMode(pin, INPUT);
   return digit;
 }
 
@@ -52,6 +70,10 @@ int16_t sample(const Input& input) {
       return teamValue(activeLow(input.pins[0]), activeLow(input.pins[1]));
     case InputType::BcdPair:
       return bcdValue(readDigit(input.pins), readDigit(input.pins + 4));
+    case InputType::BcdScan: {
+      const uint8_t tens = scanDigit(input.pins, input.pins[4]);
+      return bcdValue(tens, scanDigit(input.pins, input.pins[5]));
+    }
     case InputType::Button:
       return activeLow(input.pins[0]) ? 1 : 0;
   }
@@ -80,6 +102,7 @@ void printValues() {
 }  // namespace
 
 void setup() {
+#if !defined(__AVR_ATtiny1624__)
   pinMode(kModePin, INPUT_PULLUP);
   delay(2);
   diagnostics = digitalRead(kModePin) == LOW;
@@ -87,6 +110,7 @@ void setup() {
     if (!Serial.swap(1)) return;
     Serial.begin(115200);
   }
+#endif
   if (!loadProfile()) {
     if (diagnostics) Serial.println(F("Ballpoint panel | invalid or missing EEPROM profile"));
     return;
@@ -97,7 +121,8 @@ void setup() {
   for (uint8_t i = 0; i < profile.count; ++i) {
     const auto& input = profile.inputs[i];
     for (uint8_t j = 0; j < pinCount(input.type); ++j) {
-      pinMode(arduinoPin(input.pins[j]), input.type == InputType::Pot ? INPUT : INPUT_PULLUP);
+      const bool passive = input.type == InputType::Pot || (input.type == InputType::BcdScan && j >= 4);
+      pinMode(arduinoPin(input.pins[j]), passive ? INPUT : INPUT_PULLUP);
     }
     report.values[i] = {input.id, kUnavailable};
   }
@@ -109,7 +134,9 @@ void setup() {
     Serial.print(F(" I2C 0x"));
     Serial.println(profile.address, HEX);
   } else {
+#if !defined(__AVR_ATtiny1624__)
     if (!Wire.swap(1)) return;
+#endif
     Wire.onRequest(sendReport);
     Wire.begin(profile.address);
   }

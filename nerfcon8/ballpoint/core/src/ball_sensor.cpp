@@ -17,7 +17,6 @@ constexpr uint8_t kStatus = 0x13;
 constexpr uint8_t kPowerOn = 0x01;
 constexpr uint8_t kEnableAdc = 0x02;
 constexpr uint8_t kDataValid = 0x01;
-constexpr uint8_t kGain4x = 0x01;
 
 uint16_t word(const uint8_t* bytes) {
   return uint16_t(bytes[0]) | (uint16_t(bytes[1]) << 8);
@@ -25,11 +24,13 @@ uint16_t word(const uint8_t* bytes) {
 
 }  // namespace
 
-bool BallSensor::begin() {
+bool BallSensor::begin(Gain gain) {
+  // A missing sensor is normal on the bench. Only read registers after an ACK.
+  if (probeAddress() != 0) return false;
   uint8_t id = 0;
   if (!readId(id) || !supportsId(id)) return false;
   if (!writeRegister(kEnable, 0) || !writeRegister(kAtime, uint8_t(256 - kIntegrationCycles)) ||
-      !writeRegister(kControl, kGain4x) || !writeRegister(kEnable, kPowerOn)) return false;
+      !writeRegister(kControl, uint8_t(gain)) || !writeRegister(kEnable, kPowerOn)) return false;
   delay(3);  // Allow the oscillator to start before enabling the RGBC ADC.
   return writeRegister(kEnable, kPowerOn | kEnableAdc);
 }

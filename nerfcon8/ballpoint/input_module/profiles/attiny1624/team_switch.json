@@ -1,0 +1,6 @@
+{
+  "mcu": "attiny1624",
+  "controls": [
+    {"id": 1, "type": "team_switch", "pins": ["PA4", "PA5"]}
+  ]
+}

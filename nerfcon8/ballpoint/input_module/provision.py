@@ -7,8 +7,12 @@ from pathlib import Path
 
 MAX_CONTROLS = 8
 ENTRY_SIZE = 10
-INPUT_TYPES = {"pot": (1, 1), "team_switch": (2, 2), "bcd_pair": (3, 8), "button": (4, 1)}
-PINS = {**{f"PA{i}": i for i in range(4, 8)}, **{f"PB{i}": i + 8 for i in range(4)}}
+INPUT_TYPES = {
+    "pot": (1, 1), "team_switch": (2, 2), "bcd_pair": (3, 8), "button": (4, 1),
+    "bcd_scan": (5, 6),
+}
+PINS = {**{f"PA{i}": i for i in range(1, 8)}, **{f"PB{i}": i + 8 for i in range(4)}}
+RESERVED_PINS = {"attiny1614": {"PA1", "PA2", "PA3"}, "attiny1624": {"PB0", "PB1"}}
 
 
 def crc8(data):
@@ -29,6 +33,9 @@ def make_image(profile, module_id, address):
     controls = profile.get("controls") if isinstance(profile, dict) else None
     if not isinstance(controls, list) or not 1 <= len(controls) <= MAX_CONTROLS:
         raise ValueError(f"profile needs 1–{MAX_CONTROLS} controls")
+    mcu = profile.get("mcu", "attiny1614")
+    if not isinstance(mcu, str) or mcu not in RESERVED_PINS:
+        raise ValueError(f"unsupported MCU {mcu!r}")
 
     data = bytearray(b"BP")
     data.extend((1, module_id, address, len(controls)))
@@ -49,8 +56,8 @@ def make_image(profile, module_id, address):
         used_ids.add(control_id)
         data.extend((control_id, kind_id))
         for pin in pins:
-            if not isinstance(pin, str) or pin not in PINS:
-                raise ValueError(f"pin {pin!r} is reserved or is not on the ATtiny1614")
+            if not isinstance(pin, str) or pin not in PINS or pin in RESERVED_PINS[mcu]:
+                raise ValueError(f"pin {pin!r} is unavailable for controls on {mcu}")
             if pin in used_pins:
                 raise ValueError(f"pin {pin} is assigned more than once")
             if kind == "pot" and PINS[pin] > 9:

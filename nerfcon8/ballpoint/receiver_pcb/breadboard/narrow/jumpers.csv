@@ -1,0 +1,27 @@
+Wire,Net,From,To,Function
+W01,GND,TL-25,BL-01,Bridge left grounds across the seam
+W02,3.3V,TL+25,BL+01,Bridge 3.3 V across the seam
+W03,GND,TR-25,BR-01,Bridge right grounds across the seam
+W04,5V,TR+25,BR+01,Bridge 5 V across the seam
+W05,GND,BL-19,BR-19,Join left and right ground pairs
+W06,GND,T:A25,TR-05,ESP32 ground to right ground
+W07,3.3V,T:E12,TL+16,ESP32 3V3 to left positive rail
+W08,GND,B:A05,BR-21,HW-627 ground
+W09,5V,B:B04,BR+22,HW-627 VCC
+W10,GND,B:A03,BR-23,HW-627 IN2
+W11,5V,B:B28,BR+02,NeoPixel 5 V
+W12,GND,B:B26,BR-04,NeoPixel ground
+W13,GND,T:I05,TL-21,Color sensor ground
+W14,3.3V,T:I04,TL+22,Color sensor VIN
+W15,GND,T:B09,TR-18,Local switch ground
+W16,3.3V,B:I30,BL+02,Pot high lug
+W17,GND,B:I28,BL-03,Pot ground
+W18,GND,B:I23,BL-06,Optointerrupter common
+W19,SW,T:D22,T:D10,GPIO27 to local switch
+W20,TCS_LED,T:E21,T:G10,GPIO26 to color sensor LED
+W21,SDA,T:I17,T:F08,GPIO21 to sensor SDA
+W22,SCL,T:I14,T:G07,GPIO22 to sensor SCL
+W23,PIXEL_GPIO,T:I13,B:D30,GPIO23 to NeoPixel resistor
+W24,POT,T:E16,B:F29,GPIO34 to pot wiper
+W25,ENC_RX,T:E17,B:F24,GPIO35 to optical receiver
+W26,PWM,T:A20,B:A02,GPIO25 to HW-627 IN1

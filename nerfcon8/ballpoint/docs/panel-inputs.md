@@ -1,6 +1,10 @@
 # Panel input modules
 
-`input_module/` builds one Arduino firmware image for the ATtiny1614-SSN. Each PCB gets its pin layout, module ID and I²C address from EEPROM. The firmware reads and validates that record at boot. A blank chip or a bad record stays off the I²C bus.
+`input_module/` builds Arduino firmware for the ATtiny1614-SSN and ATtiny1624. Each PCB gets its pin layout, module ID and I²C address from EEPROM. The firmware reads and validates that record at boot. A blank chip or a bad record stays off the I²C bus.
+
+For the ATtiny1624, use the [Nano programmer's serial menu](../nano_updi/README.md). Its presets use PB1 (pin 8) for SDA and PB0 (pin 9) for SCL. The wiring and CONFIG UART below apply to the ATtiny1614.
+
+The `ballpoint_game` receiver uses the ATtiny1624 `bcd_pair` preset as ID 1 at `0x30` and `pot_team` as ID 2 at `0x31`. Connect both modules to the receiver's 3.3 V, GND, GPIO21/SDA and GPIO22/SCL. See the [game profile](conveyor-bench.md#game-profile) for mapping and fallback behavior.
 
 ## Hardware
 

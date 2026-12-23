@@ -1,0 +1,9 @@
+{
+  "mcu": "attiny1624",
+  "controls": [
+    {"id": 1, "type": "button", "pins": ["PA4"]},
+    {"id": 2, "type": "button", "pins": ["PA5"]},
+    {"id": 3, "type": "button", "pins": ["PA6"]},
+    {"id": 4, "type": "button", "pins": ["PA7"]}
+  ]
+}

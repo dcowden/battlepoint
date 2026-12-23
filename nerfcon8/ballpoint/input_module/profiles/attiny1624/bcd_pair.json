@@ -1,0 +1,6 @@
+{
+  "mcu": "attiny1624",
+  "controls": [
+    {"id": 1, "type": "bcd_pair", "pins": ["PA4", "PA5", "PA6", "PA7", "PB3", "PB2", "PA1", "PA2"]}
+  ]
+}

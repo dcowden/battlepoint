@@ -81,13 +81,32 @@ static void testProfileImage(const char* path, InputType type, uint8_t firstPin)
   assert(!decodeProfile(bytes, profile));
 }
 
+static void testAttiny1624Profile(const char* path, uint8_t count, InputType lastType) {
+  std::ifstream file(path, std::ios::binary);
+  uint8_t bytes[kProfileSize];
+  file.read(reinterpret_cast<char*>(bytes), sizeof(bytes));
+  assert(file.gcount() == sizeof(bytes) && file.peek() == EOF);
+  Profile profile{};
+  assert(decodeProfile(bytes, profile, kAttiny1624Inputs));
+  assert(profile.moduleId == 4 && profile.address == 0x33 && profile.count == count);
+  assert(profile.inputs[count - 1].type == lastType);
+  assert(!decodeProfile(bytes, profile, kAttiny1614Inputs));
+  bytes[6 + 2] = 9;  // PB1 is the fixed SDA pin on the 1624.
+  bytes[kProfileSize - 1] = crc8(bytes, sizeof(bytes) - 1);
+  assert(!decodeProfile(bytes, profile, kAttiny1624Inputs));
+}
+
 int main(int argc, char** argv) {
-  assert(argc == 4);
+  assert(argc == 4 || argc == 6);
   testModuleReport();
   testMissingModule();
   testInputInterpretation();
   testProfileImage(argv[1], InputType::Pot, 4);
   testProfileImage(argv[2], InputType::TeamSwitch, 4);
   testProfileImage(argv[3], InputType::BcdPair, 8);
-  puts("Ballpoint panel protocol and three generated EEPROM profiles passed");
+  if (argc == 6) {
+    testAttiny1624Profile(argv[4], 1, InputType::BcdPair);
+    testAttiny1624Profile(argv[5], 3, InputType::BcdScan);
+  }
+  puts("Ballpoint panel protocol and generated EEPROM profiles passed");
 }
