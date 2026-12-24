@@ -4,6 +4,8 @@
 
 On the three-rail build, J6 occupies T:C10 through T:C04 in sensor pin order: LED, INT (leave open), SDA, SCL, 3.3 V, GND, 3.3 V. J12 uses T:C03 for EN and T:C02 for GND.
 
+On the three-rail build, D1 replaces the wire from B:L+05 to B:J26 in the J8 stack-light supply. Put the striped end at B:J26, toward the NeoPixels.
+
 [All-wire diagram, detail views, and checklist](BallPoint_Narrow.pdf) · [Jumper checklist CSV](jumpers.csv)
 
 Stack the two 30-row breadboards **end to end** with both numbered row 30 ends pointing toward the ESP32 USB jack. **T** identifies the top board and **B** the bottom board. For example, **B:F29** is bottom board, column F, printed row 29. A rail position such as **TL+25** means top board, left positive rail, 25th rail hole counted from the top of that board.

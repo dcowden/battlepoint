@@ -27,7 +27,7 @@ RAIL_HOLES = tuple(row - 0.5 for row in range(1, 30) if row % 6)
 BOARD_TOP = {"T": 0, "B": 32.33}
 
 COLORS = {
-    "5V": "#bb3527", "3V3": "#1e61ad", "GND": "#236650", "SDA": "#037383",
+    "5V": "#bb3527", "STACK_VDD": "#bb3527", "3V3": "#1e61ad", "GND": "#236650", "SDA": "#037383",
     "SCL": "#703db0", "ENC": "#9b3178", "PWM": "#b65a05", "SW": "#5355a4",
     "LAMP": "#a07900", "STACK": "#ad3b19", "PIX": "#6d4685", "RESET": "#526379",
     "M1": "#444951", "M2": "#747e8e", "IR": "#8c5533", "EEP": "#806e4e",
@@ -55,7 +55,7 @@ HEADERS = {
                       ("T:C04", "3.3 V  B", "3V3")]],
     "Optical encoder": [[("B:I30", "IR anode", "IR"), ("B:I29", "RX  GPIO35", "ENC"),
                          ("B:I28", "GND", "GND"), ("B:I27", "KEY", None)]],
-    "Stack NeoPixels": [[("B:I26", "5 V", "5V"), ("B:I25", "DIN  GPIO18", "STACK_DIN"),
+    "Stack NeoPixels": [[("B:I26", "5 V via D1", "STACK_VDD"), ("B:I25", "DIN  GPIO18", "STACK_DIN"),
                          ("B:I24", "GND", "GND"), ("B:I23", "KEY", None)]],
     "Ball NeoPixel": [[("B:I22", "5 V", "5V"), ("B:I21", "DIN  GPIO23", "PIX_DIN"),
                        ("B:I20", "GND", "GND"), ("B:I19", "KEY", None)]],
@@ -145,7 +145,6 @@ wire("GND", "B:M-24", "B:I03")
 wire("M1", "B:B06", "B:B10", (17.65, 55.95), (17.65, 52.72))
 wire("M2", "B:B05", "B:C09", (16.55, 57.0), (16.55, 53.6))
 wire("GND", "B:M-03", "B:J28")
-wire("5V", "B:L+05", "B:J26")
 wire("GND", "B:L-06", "B:J24")
 wire("5V", "B:L+08", "B:J22")
 wire("GND", "B:L-09", "B:J20")
@@ -167,6 +166,7 @@ RESISTORS = [
     ("1 kΩ", "T:E11", "T:F11", "DF_CMD", "DF_RX", False),
 ]
 CAPACITOR = ("B:L+19", "B:L-19")
+STACK_DIODE = ("B:L+05", "B:J26")  # Anode, then banded cathode.
 
 
 def socket_group(address):
@@ -227,6 +227,8 @@ def validate():
         register(end, b)
     register(CAPACITOR[0], "5V")
     register(CAPACITOR[1], "GND")
+    register(STACK_DIODE[0], "5V")
+    register(STACK_DIODE[1], "STACK_VDD")
     seen = {}
     for net, groups in terminals.items():
         roots = {root(group) for group in groups}
@@ -354,6 +356,17 @@ def axial(pdf, index, value, start, end, optional):
     width = 13 if optional else 19
     rect(pdf, x - width / 2, y - 3.3, width, 6.6, "#fff2d7", color, 1.5)
     label(pdf, x, y, text, 5.1, "#68491a", True, "center")
+
+
+def draw_stack_diode(pdf):
+    anode, cathode = STACK_DIODE
+    draw_wire(pdf, "5V", anode, cathode, ())
+    x1, y1 = xy(point(anode))
+    x2, y2 = xy(point(cathode))
+    x, y = (x1 + x2) / 2, (y1 + y2) / 2
+    rect(pdf, x - 10, y - 3.4, 20, 6.8, INK, INK, 1.4)
+    line(pdf, [(x + 6, y - 2.9), (x + 6, y + 2.9)], "#ffffff", 1.35)
+    label(pdf, x - 1.5, y, "D1", 5.75, "#ffffff", True, "center")
 
 
 def draw_headers(pdf):
@@ -502,6 +515,7 @@ def draw_page(pdf):
         draw_wire(pdf, net, start, end, bends)
     for i, (value, start, end, _, _, optional) in enumerate(RESISTORS, 1):
         axial(pdf, i, value, start, end, optional)
+    draw_stack_diode(pdf)
     x1, cy = xy(point(CAPACITOR[0]))
     x2, _ = xy(point(CAPACITOR[1]))
     line(pdf, [(x1, cy), (x2, cy)], "#84612e", 0.95)
@@ -547,15 +561,15 @@ def draw_page(pdf):
         "Align each grid separately if the seam differs.",
     ])
     notes(pdf, 220, 620, "Passives and harnesses", [
+        "D1 replaces the B:L+05 to B:J26 jumper.",
+        "D1 stripe toward B:J26 and J8 (stack).",
         "330 Ω in series with each NeoPixel DIN.",
-        "These damp ringing and input spikes.",
         "R5/R6: 4.7 kΩ if I2C lacks pull-ups.",
         "R7: 47 kΩ if HW-627 EEP stays low.",
         "C1: 100 µF, 10 V or higher, + to 5 V.",
         "I2C: J2 score, J3 speed/team, J4 spare.",
         "Sensor: verify both 3.3 V feeds. INT open.",
         "This audio wiring leaves both SPK pins open.",
-        "Game audio needs firmware integration.",
     ])
     section(pdf, 412, 620, "Print scale check")
     rect(pdf, 459, 636, 72, 72, "#ffffff", INK)
